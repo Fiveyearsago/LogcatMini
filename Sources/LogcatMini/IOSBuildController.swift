@@ -95,6 +95,7 @@ struct IOSBuildProject: Codable, Equatable, Identifiable {
     @Published private(set) var branch = ""
     @Published private(set) var target: IOSDevice?
     @Published var error: String?
+    var onInstallMark: ((IOSDevice, String, String) -> Void)?
     var onInstalled: ((IOSDevice, String) async -> Void)?
     private let defaults: UserDefaults
     private let run: Runner
@@ -181,7 +182,7 @@ struct IOSBuildProject: Codable, Equatable, Identifiable {
                 }
                 try Task.checkCancellation(); status = "核对产物"
                 try IOSBuildProject.verifyApp(artifact, bundleID: project.bundleID, device: device)
-                try await installArtifact(artifact, bundleID: project.bundleID, device: device) { installed = true }
+                try await installArtifact(artifact, bundleID: project.bundleID, device: device, build: project.buildLabel) { installed = true }
                 status = "已运行"; append("\n已运行：\(device.title) · \(project.bundleID)\n")
             } catch is CancellationError { status = "已取消"; append(installed ? "\n应用已安装，后续操作已取消。\n" : "\n已取消。若取消发生在安装阶段，请刷新应用列表确认。\n") }
             catch { self.error = "\(status)失败：\(error.localizedDescription)"; status = "失败"; append("\n\(self.error!)\n") }
@@ -213,7 +214,7 @@ struct IOSBuildProject: Codable, Equatable, Identifiable {
             return true
         } catch { self.error = error.localizedDescription; return false }
     }
-    private func installArtifact(_ artifact: URL, bundleID: String, device: IOSDevice, installed: () -> Void = {}) async throws {
+    private func installArtifact(_ artifact: URL, bundleID: String, device: IOSDevice, build: String? = nil, installed: () -> Void = {}) async throws {
         try Task.checkCancellation()
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("logcat-mini-ios-build-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -224,6 +225,10 @@ struct IOSBuildProject: Codable, Equatable, Identifiable {
         status = "安装中"
         let install = device.kind == .simulator ? ["simctl", "install", device.udid, app.path] : ["devicectl", "device", "install", "app", "--device", device.udid, app.path]
         _ = try await execute(.init(executable: "/usr/bin/xcrun", arguments: install, timeout: 180)); installed()
+        let data = try? Data(contentsOf: app.appendingPathComponent("Info.plist"))
+        let plist = data.flatMap { try? PropertyListSerialization.propertyList(from: $0, format: nil) as? [String: Any] }
+        let info = [bundleID, plist?["CFBundleShortVersionString"] as? String, build].compactMap { $0 }
+        onInstallMark?(device, bundleID, info.joined(separator: " · "))
         await onInstalled?(device, bundleID)
         status = "启动中"
         let launch = device.kind == .simulator ? ["simctl", "launch", "--terminate-running-process", device.udid, bundleID] : ["devicectl", "device", "process", "launch", "--terminate-existing", "--device", device.udid, bundleID]

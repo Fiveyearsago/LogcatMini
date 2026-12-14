@@ -25,6 +25,8 @@ public struct LogEntry: Identifiable, Equatable {
     public let tag: String
     public var message: String
     public var raw: String
+    /// Host receipt time, kept in memory for matching screenshots and recording positions.
+    public var receivedAt: Date?
     public var sourceIDs: [UInt64] = []
     // Retain original records only for merged rows, so editing rules can undo and rebuild safely.
     var originalParts: [LogEntry]?
@@ -81,24 +83,37 @@ public struct LogFilter {
     public var query: String
     public var tag: String
     public var regex: Bool
+    public var firstID: UInt64?
+    public var onlyTag: String?
+    public var excludedTags: Set<String> = []
     public init(minimum: LogLevel = .verbose, query: String = "", tag: String = "", regex: Bool = false) {
         self.minimum = minimum; self.query = query; self.tag = tag; self.regex = regex
     }
-    public func apply(to entries: [LogEntry]) throws -> [LogEntry] {
+    public func apply(to entries: [LogEntry], shouldCancel: () -> Bool = { false }) throws -> [LogEntry] {
         let expression = regex && !query.isEmpty ? try NSRegularExpression(pattern: query, options: [.caseInsensitive]) : nil
         // Prepare once per filter pass, not once per log line. Empty segments must not match every line.
         let keywords = regex ? [] : Self.segments(query)
         let tags = Self.segments(tag)
-        if minimum == .verbose && expression == nil && keywords.isEmpty && tags.isEmpty { return entries }
-        return entries.filter { entry in
+        if minimum == .verbose && expression == nil && keywords.isEmpty && tags.isEmpty && firstID == nil && onlyTag == nil && excludedTags.isEmpty { return entries }
+        let minimumRank = minimum.rank
+        var result: [LogEntry] = []
+        for (index, entry) in entries.enumerated() {
+            if index % 256 == 0 && shouldCancel() { return [] }
+            guard entry.level.rank >= minimumRank else { continue }
+            if let firstID, (entry.sourceIDs.last ?? entry.id) < firstID { continue }
+            if let onlyTag, entry.tag != onlyTag { continue }
+            if excludedTags.contains(entry.tag) { continue }
+            guard tags.isEmpty || tags.contains(where: { entry.tag.localizedCaseInsensitiveContains($0) }) else { continue }
             let searchable = entry.mergedParts > 1 ? entry.raw + "\n" + entry.message : entry.raw
-            guard entry.level.rank >= minimum.rank else { return false }
-            guard tags.isEmpty || tags.contains(where: { entry.tag.localizedCaseInsensitiveContains($0) }) else { return false }
+            let matches: Bool
             if let expression = expression {
-                return expression.firstMatch(in: searchable, range: NSRange(searchable.startIndex..., in: searchable)) != nil
+                matches = expression.firstMatch(in: searchable, range: NSRange(searchable.startIndex..., in: searchable)) != nil
+            } else {
+                matches = keywords.isEmpty || keywords.contains { searchable.localizedCaseInsensitiveContains($0) }
             }
-            return keywords.isEmpty || keywords.contains { searchable.localizedCaseInsensitiveContains($0) }
+            if matches { result.append(entry) }
         }
+        return shouldCancel() ? [] : result
     }
 
     private static func segments(_ text: String) -> [String] {
@@ -115,6 +130,9 @@ public struct AndroidDevice: Identifiable, Equatable {
     public let id: String
     public let name: String
     public let state: String
+    public init(id: String, name: String, state: String) {
+        self.id = id; self.name = name; self.state = state
+    }
     public var ready: Bool { state == "device" }
     public static func parse(_ output: String) -> [AndroidDevice] {
         output.split(whereSeparator: \.isNewline).compactMap { line in
@@ -147,6 +165,9 @@ public struct AndroidPackage: Identifiable, Equatable {
 public struct LogBuffer {
     public private(set) var entries: [LogEntry] = []
     public private(set) var evicted = 0
+    public private(set) var errorIDs: [UInt64] = []
+    public var errorCount: Int { errorIDs.count }
+    public private(set) var rawBytes = 0
     public let limit: Int?
     public private(set) var mergeRules: [LogMergeRule]
     private var compiledRules: [CompiledLogMergeRule]
@@ -158,7 +179,7 @@ public struct LogBuffer {
     }
     public mutating func setMergeRules(_ rules: [LogMergeRule], shouldCancel: () -> Bool = { false }) {
         let previous = entries
-        entries = []; mergeRules = rules
+        entries = []; errorIDs = []; rawBytes = 0; mergeRules = rules
         compiledRules = rules.prefix(32).filter(\.enabled).compactMap { try? CompiledLogMergeRule($0) }
         for entry in previous {
             if shouldCancel() { return }
@@ -169,16 +190,28 @@ public struct LogBuffer {
     @discardableResult public mutating func append(_ batch: [LogEntry]) -> Int {
         var changedFrom = entries.count
         for entry in batch {
+            let previousCount = entries.count
             entries.append(entry)
+            rawBytes += entry.raw.utf8.count
             LogChunkMerger.mergeTail(&entries, rules: compiledRules, includesBuiltInRules: includesBuiltInRules)
+            // Merging requires a common level. Replace N error records with one.
+            if entry.level == .error || entry.level == .fatal {
+                errorIDs.removeLast(previousCount + 1 - entries.count)
+                errorIDs.append(entries[entries.count - 1].id)
+            }
             changedFrom = min(changedFrom, entries.count - 1)
         }
         if let limit, entries.count > limit {
             let excess = entries.count - limit
+            let removedErrors = errorIDs.prefix { $0 < entries[excess].id }.count
+            errorIDs.removeFirst(removedErrors)
+            for row in entries.prefix(excess) {
+                rawBytes -= row.raw.utf8.count - (row.mergedParts - 1)
+            }
             entries.removeFirst(excess); evicted += excess
             changedFrom = 0
         }
         return changedFrom
     }
-    public mutating func clear() { entries.removeAll(keepingCapacity: true); evicted = 0 }
+    public mutating func clear() { entries.removeAll(keepingCapacity: true); evicted = 0; errorIDs = []; rawBytes = 0 }
 }

@@ -104,7 +104,7 @@ final class DeviceMirrorTests: XCTestCase {
         let window = NSWindow(contentRect: surface.frame, styleMask: .borderless, backing: .buffered, defer: false)
         window.contentView = surface
         surface.mirror = mirror
-        mirror.frames.display = { [weak surface] pixel in surface?.display(pixel) }
+        mirror.frames.attach(surface)
         func click(_ point: CGPoint) throws {
             for type: NSEvent.EventType in [.leftMouseDown, .leftMouseUp] {
                 let event = try XCTUnwrap(NSEvent.mouseEvent(with: type,

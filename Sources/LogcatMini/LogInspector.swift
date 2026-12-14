@@ -49,6 +49,7 @@ struct LogInspector: View {
     let close: () -> Void
     let simulate: () -> Void
     let decryptS: () -> Void
+    var tools: LogViewModel? = nil
     @State private var containsS = false
     @State private var formattedDocument: LogFormattedDocument?
     @Binding var showFormatted: Bool
@@ -57,61 +58,73 @@ struct LogInspector: View {
     @State private var jsonLayout: LogJSONTextLayout?
     @State private var parsedEntryID: String?
     private var contentID: String { "\(entry.id):\(entry.mergedParts):\(entry.message.hashValue)" }
+    private var heading: String {
+        var summary = String(entry.displayMessage.prefix(64)).components(separatedBy: .newlines)[0]
+        if let range = summary.range(of: #"\s+[a-zA-Z_]+="#, options: .regularExpression) {
+            summary = String(summary[..<range.lowerBound])
+        }
+        return summary.isEmpty ? entry.tag : entry.tag + " · " + summary
+    }
     private var currentFormatted: LogFormattedDocument? { parsedEntryID == contentID ? formattedDocument : nil }
     private var currentDocument: LogJSONDocument? { currentFormatted?.json }
     private var visibleText: String { showFormatted ? currentFormatted?.text ?? entry.fullText : entry.fullText }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
-            VStack(alignment: .leading, spacing: 8) {
-              HStack(spacing: 10) {
-                Button(action: simulate) { Label("模拟请求", systemImage: "network") }.help("从这条日志导入接口请求，编辑参数并保存请求记录")
-                Button(action: decryptS) { Label("解密 s", systemImage: "lock.open") }
-                    .disabled(!containsS).help(containsS ? "提取此日志中的 s 串单独解密，无需完整网络请求" : "未找到完整的 s 字段；也可从 File 菜单打开 s 串解密并手动粘贴")
-                Text(showFormatted && currentFormatted != nil ? "格式化日志详情" : (entry.mergedParts > 1 ? "合并日志详情" : "原始日志详情"))
-                    .font(.system(size: appearance.uiSize(10), weight: .semibold)).foregroundColor(palette.muted)
-                Text(entry.tag).font(.system(size: appearance.uiSize(11), weight: .medium, design: .monospaced))
-                    .foregroundColor(Color(nsColor: palette.tagColor(entry.tag))).lineLimit(1)
-                Text("PID \(entry.pid)  ·  TID \(entry.tid)")
-                    .font(.system(size: appearance.uiSize(10), design: .monospaced)).foregroundColor(palette.muted).lineLimit(1)
-                if entry.mergedParts > 1 {
-                    Text("已合并 \(entry.mergedParts) 段").font(.system(size: appearance.uiSize(10))).foregroundColor(palette.accent)
-                }
-                Spacer(minLength: 8)
-              }
-              HStack(spacing: 10) {
-                Button { activate(); find.open() } label: { ShortcutLabel("查找", systemImage: "magnifyingglass", shortcut: .find) }.help("在详情中查找 · ⌘F")
-                Button { fullscreen.toggle() } label: {
-                    ShortcutLabel(fullscreen ? "返回列表" : "详情全屏", systemImage: fullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right", shortcut: .detailFullscreen)
-                }.help(fullscreen ? "返回日志列表（Esc）" : "全窗口查看日志详情（⌘⌥F）")
-                if showFormatted, let document = currentDocument {
-                    Button("全部展开") { expanded = document.containerIDs }
-                    Button("全部折叠") { expanded = [] }
-                }
-                Button {
-                    activate(); showFormatted.toggle()
-                } label: {
-                    ShortcutLabel(showFormatted ? "还原格式" : "格式化日志", systemImage: "curlybraces", shortcut: .format)
-                }
-                .disabled(currentFormatted == nil)
-                .help(currentFormatted == nil ? "正在解析，或日志超出 2 MiB 预览范围；仍可查看原始日志" : "JSON 按节点展开；键值日志按字段分行、嵌套缩进；普通文本保留换行。可拖选并按 ⌘C 复制；右侧复制跟随当前模式")
-                Button { copy(visibleText) } label: { ShortcutLabel("复制", systemImage: "doc.on.doc", keys: "⌥⌘C") }
-                    .keyboardShortcut("c", modifiers: [.command, .option])
-                    .help(showFormatted ? "复制完整格式化日志，包含已折叠节点；选中部分文字可按 ⌘C 复制" : "复制完整原始日志")
+            HStack(spacing: 12) {
+                Text(heading)
+                    .foregroundColor(palette.text).font(.system(size: appearance.uiSize(13), weight: .semibold))
+                    .lineLimit(1).help(entry.tag)
+                if entry.mergedParts > 1 { Text("已合并 \(entry.mergedParts) 段").foregroundColor(palette.accent) }
+                Spacer(minLength: 0)
+                Text(entry.time).layoutPriority(1).monospacedDigit().foregroundColor(palette.muted).lineLimit(1)
+                Button { activate(); find.open() } label: { Image(systemName: "magnifyingglass") }.help("查找 · ⌘F")
+                Button { activate(); showFormatted.toggle() } label: {
+                    Image(systemName: "curlybraces").foregroundColor(showFormatted ? palette.accent : palette.muted)
+                }.disabled(currentFormatted == nil).help(showFormatted ? "还原格式 · ⌘J" : "格式化日志 · ⌘J")
+                Button { copy(visibleText) } label: { Image(systemName: "doc.on.doc") }
+                    .keyboardShortcut("c", modifiers: [.command, .option]).help("复制当前格式的完整日志 · ⌥⌘C")
+                Menu {
+                    Text("PID \(entry.pid) · TID \(entry.tid)")
+                    if showFormatted, let document = currentDocument {
+                        Button("全部展开") { expanded = document.containerIDs }
+                        Button("全部折叠") { expanded = [] }
+                    }
+                    if let tools {
+                        Button("脱敏复制或导出…") { tools.toolsSheet = .mask(tools.plan([entry], masked: true)) }
+                        Button("只看此 Tag") { tools.only(entry.tag) }
+                        Button("排除此 Tag") { tools.exclude(entry.tag) }
+                    }
+                    if tools?.isFile != true {
+                        Divider()
+                        Button("模拟请求", action: simulate)
+                        Button("解密 s", action: decryptS).disabled(!containsS)
+                    }
+                } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("更多详情操作")
+                Button { activate(); fullscreen.toggle() } label: {
+                    Image(systemName: fullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                }.help("详情全屏 · ⌥⌘F")
                 Button(action: close) { Image(systemName: "xmark") }.accessibilityLabel("关闭日志详情")
-              }
-            }.buttonStyle(.borderless).font(.system(size: appearance.uiSize(11)))
+            }.buttonStyle(.plain).font(.system(size: appearance.uiSize(12))).foregroundColor(palette.muted)
             if entry.sourceWasTruncated {
                 Text("原始日志含 <…> 截断标记，合并保留现有内容，无法恢复缺失的正文。")
                     .font(.system(size: appearance.uiSize(11))).foregroundColor(palette.warning)
             }
             if find.shown { LogFindBar(find: find, title: "在日志详情中查找", palette: palette, activate: activate) }
-            if showFormatted, let document = currentDocument {
-                jsonContent(document)
-            } else {
-                DetailTextView(text: visibleText, palette: palette, fontSize: appearance.fontSize,
-                               find: find, activate: activate)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Group {
+                if showFormatted, let document = currentDocument {
+                    jsonContent(document)
+                } else {
+                    DetailTextView(text: visibleText, palette: palette, fontSize: appearance.fontSize,
+                                   find: find, activate: activate)
+                }
+            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(9).background(palette.field, in: RoundedRectangle(cornerRadius: 7))
+            if let tools {
+                ViewThatFits(in: .horizontal) {
+                    inspectionActions(tools, compact: false)
+                    inspectionActions(tools, compact: true)
+                }
             }
         }
         .padding(.horizontal, 16).padding(.top, 6).padding(.bottom, 12)
@@ -137,6 +150,17 @@ struct LogInspector: View {
             showFormatted = appearance.formatDetailByDefault && result != nil
             refreshSearch()
         }
+    }
+    private func inspectionActions(_ tools: LogViewModel, compact: Bool) -> some View {
+        HStack(spacing: 9) {
+            Button { tools.showContext(entry) } label: { Label("查看前后文", systemImage: "rectangle.split.1x2") }
+                .buttonStyle(LogActionStyle(palette: palette, primary: true))
+            Button { tools.showTrace(entry) } label: { Label("只看同一请求", systemImage: "point.3.connected.trianglepath.dotted") }
+                .disabled(LogAnalysis.trace(entry) == nil)
+                .help("按完整 trace_id 查看同一会话里匹配的记录")
+            Spacer(minLength: 0)
+            Button { tools.mark(entry) } label: { Label("从这里开始", systemImage: "flag") }
+        }.buttonStyle(LogActionStyle(palette: palette)).labelStyle(LogToolLabelStyle(compact: compact))
     }
     private func refreshSearch() {
         if showFormatted, let document = currentDocument {

@@ -17,8 +17,8 @@ struct IOSLogView: View {
     @AppStorage("layout.iosPreviewWidth") private var previewWidth = 330.0
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.workspaceActive) private var workspaceActive
     private var palette: ThemePalette { appearance.theme.palette(for: colorScheme) }
-    private var filterKey: String { "\(logs.selectedSerial)\u{0}\(logs.selectedPackage)\u{0}\(logs.query)\u{0}\(logs.tag)\u{0}\(logs.minimum)\u{0}\(logs.regex)\u{0}\(logs.mergeRevision)" }
     init(ios: IOSLogViewModel, logs: LogViewModel, appearance: AppearanceSettings, replay: RequestReplayStore, sDecrypt: LogSDecryptionStore) {
         self.ios = ios; self.logs = logs; self.appearance = appearance; self.replay = replay; self.sDecrypt = sDecrypt
         self.media = ios.media; self.builds = ios.builds
@@ -32,14 +32,11 @@ struct IOSLogView: View {
                     SidebarDivider(palette: palette) { sidebarWidth = max(240, min(640, side + $0)) }.frame(width: 7)
                 }
                 VStack(spacing: 0) {
-                    toolbar
-                    ViewThatFits(in: .horizontal) {
-                        IOSDeviceToolbar(ios: ios, media: media, builds: builds, compact: false)
-                        IOSDeviceToolbar(ios: ios, media: media, builds: builds, compact: true)
-                    }.padding(.horizontal, 18).padding(.bottom, 10)
+                    toolbar.background(palette.panel).overlay(alignment: .bottom) { Divider().overlay(palette.line) }
                     if !logs.inspectorFullscreen {
-                        LogFilterControls(model: logs, appearance: appearance, palette: palette).padding(.horizontal, 16).padding(.bottom, 10)
+                        LogFilterControls(model: logs, appearance: appearance, palette: palette).padding(.horizontal, 16).padding(.vertical, 10)
                     }
+                    LogStatusStrip(model: logs, palette: palette)
                     if let message = ios.discoveryNotice { notice(message) }
                     if let message = logs.errorMessage { notice(message, isError: true) { logs.errorMessage = nil } }
                     if let message = logs.filterError { notice(message, isError: true) }
@@ -58,16 +55,25 @@ struct IOSLogView: View {
                 }
             }.background(palette.canvas).foregroundColor(palette.text).tint(palette.accent)
         }
-        .onAppear { ios.previewActive = true; ios.begin(); if ios.previewShown, let device = ios.device { ios.preview.connect(device) } }
+        .onAppear { updateWorkspaceActivity() }
+        .onChange(of: workspaceActive) { _ in updateWorkspaceActivity() }
         .onDisappear { ios.previewActive = false; logs.rememberFilter(); ios.preview.stop() }
+        .sheet(item: $logs.toolsSheet) { LogSheetView(item: $0, model: logs) }
         .sheet(isPresented: $ios.infoShown) {
             IOSDeviceInfoView(ios: ios, idfa: ios.idfa)
         }
     }
+    private func updateWorkspaceActivity() {
+        ios.previewActive = workspaceActive
+        if workspaceActive {
+            ios.begin()
+            if ios.previewShown, let device = ios.device { ios.preview.connect(device) }
+        } else {
+            logs.rememberFilter(); ios.preview.stop()
+        }
+    }
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label("Logcat Mini", systemImage: "terminal.fill").font(.system(size: appearance.uiSize(21), weight: .bold)).padding(.top, 12)
-            Text("iOS · 真机 / 模拟器").font(.caption).foregroundColor(palette.muted)
             HStack {
                 Text("设备").font(.caption.bold()); Spacer()
                 Button { Task { await ios.refreshDevices(); await ios.refreshProcesses() } } label: { Image(systemName: "arrow.clockwise") }
@@ -78,12 +84,13 @@ struct IOSLogView: View {
                     HStack {
                         Image(systemName: device.kind == .simulator ? "iphone.gen3" : "iphone").foregroundColor(palette.accent)
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(device.name).font(.system(size: appearance.uiSize(12), weight: .semibold))
+                            Text(logs.alias(device.id, original: device.name)).lineLimit(1).font(.system(size: appearance.uiSize(12), weight: .semibold))
                             Text(device.kind == .simulator ? "模拟器" : "USB 真机").font(.system(size: appearance.uiSize(10))).foregroundColor(palette.muted)
                         }; Spacer()
                         if logs.selectedSerial == device.id { Circle().fill(palette.accent).frame(width: 6, height: 6) }
                     }.padding(10).frame(maxWidth: .infinity, alignment: .leading).background(RoundedRectangle(cornerRadius: 7).fill(logs.selectedSerial == device.id ? palette.accent.opacity(0.12) : .clear))
                 }.buttonStyle(.plain).help(device.title + " · " + device.udid)
+                    .contextMenu { Button("设置设备别名…") { logs.toolsSheet = .alias(device.id, device.name) } }
             }
             if ios.devices.isEmpty { Text("连接并信任 iPhone，或启动 Simulator。").font(.caption).foregroundColor(palette.muted) }
             Divider().padding(.vertical, 8)
@@ -144,15 +151,15 @@ struct IOSLogView: View {
     }
     private func logActions(compact: Bool) -> some View {
         HStack(spacing: 12) {
-            Text(ios.sessionTitle).font(.system(size: appearance.uiSize(14), weight: .semibold)).lineLimit(1)
-            if !compact { Text(logs.running ? "采集中" : "已停止").font(.caption).foregroundColor(palette.accent) }
-            Spacer(minLength: 10)
+            IOSDeviceToolbar(ios: ios, media: media, builds: builds, compact: true)
+            Text(logs.running ? "采集中" : "已停止").font(.caption).foregroundColor(palette.accent).fixedSize()
             Button { logs.toggleFind() } label: { action("查找", symbol: "magnifyingglass", compact: compact) }.help("查找 · ⌘F")
             Button(action: logs.toggleFollow) { action(logs.isFollowing ? "跟随最新 · 开" : "跟随最新 · 关", symbol: logs.isFollowing ? "checkmark.circle.fill" : "circle", compact: compact) }
             Button(action: logs.togglePause) { action(logs.paused ? "恢复滚动" : "暂停滚动", symbol: logs.paused ? "play.fill" : "pause.fill", compact: compact) }
             Button(action: ios.clear) { action("清空", symbol: "trash", compact: compact) }
             Menu {
-                Button("导出筛选日志…", action: logs.export)
+                LogToolsMenu(model: logs)
+                Button("导出筛选日志…", action: logs.export).disabled(logs.exportProgress != nil || logs.visible.isEmpty)
                 Button("刷新应用") { Task { await ios.refreshProcesses() } }
                 Menu("显示列") { LogColumnMenuItems(appearance: appearance) }
                 Button("设备信息", action: ios.showDeviceInfo)
@@ -167,8 +174,10 @@ struct IOSLogView: View {
     }
     private var footer: some View {
         HStack {
-            Text("\(logs.visible.count) 条匹配 / \(logs.totalCount) 条缓存")
-            if logs.errorCount > 0 { Text("\(logs.errorCount) 条错误").foregroundColor(palette.warning) }
+            Text("\(logs.displayed.count) 条匹配 / \(logs.totalCount) 条缓存")
+            LogErrorControls(model: logs, palette: palette)
+            LogBacklogStatus(model: logs, palette: palette)
+            if logs.filtering { Text("筛选中…") }
             if logs.paused { Text("暂停滚动 · 后台仍在采集") }
             Spacer(); Text(logs.notice).lineLimit(1)
         }.font(.system(size: appearance.uiSize(11))).foregroundColor(palette.muted).padding(10)
@@ -187,18 +196,19 @@ struct IOSLogView: View {
                 ListSearchHeader(find: logs.listFind, palette: palette) { logs.activeFindPane = .list }
                     .frame(height: logs.inspectorFullscreen ? 0 : nil).clipped()
                 ZStack {
-                    LogTable(entries: logs.visible, revision: logs.revision, palette: palette, fontSize: appearance.fontSize,
-                             visibleColumns: appearance.columns.visibleColumns, filterKey: filterKey, follow: $logs.follow,
-                             selected: $logs.selectedLog, find: logs.listFind, activate: { logs.activeFindPane = .list }, didCopy: {})
-                    if logs.visible.isEmpty {
+                    LogTable(entries: logs.displayed, revision: logs.inspection == nil ? logs.revision : 0, palette: palette, fontSize: appearance.fontSize,
+                             visibleColumns: appearance.columns.visibleColumns, filterKey: logs.displayKey, follow: $logs.follow,
+                             selected: $logs.selectedLog, find: logs.listFind, activate: { logs.activeFindPane = .list }, didCopy: {}, tools: logs, showTrace: appearance.showTrace)
+                    if logs.displayed.isEmpty {
                         VStack(spacing: 12) {
                             Image(systemName: "iphone").font(.system(size: appearance.uiSize(32))).foregroundColor(palette.accent)
-                            Text(logs.running ? "正在等待匹配的 iOS 日志" : "选择设备与应用，开始采集")
+                            Text(logs.totalCount > 0 ? "没有匹配的日志" : logs.running ? "正在等待 iOS 日志" : "选择设备与应用，开始采集")
                             Text("在 App 中操作以产生新日志；没有输出时检查进程名、筛选条件和应用的日志方式。")
                                 .font(.system(size: appearance.uiSize(12))).foregroundColor(palette.muted).multilineTextAlignment(.center).frame(maxWidth: 420)
-                        }.allowsHitTesting(false)
+                            LogDiagnostics(model: logs)
+                        }
                     }
-                }.frame(height: logs.inspectorFullscreen ? 0 : nil).clipped()
+                }.modifier(LogFileDrop(model: logs)).frame(height: logs.inspectorFullscreen ? 0 : nil).clipped()
                 if let entry = logs.selectedLog {
                     InspectorDivider(palette: palette) { delta in inspectorHeight = min(max(150, height + delta), max(150, geometry.size.height - 130)) }
                         .frame(height: logs.inspectorFullscreen ? 0 : 10).clipped()
@@ -207,7 +217,7 @@ struct IOSLogView: View {
                                  close: { logs.selectedLog = nil }, simulate: {
                                      replay.importLog(entry, context: logs.requestContext(for: entry)); openWindow(id: "request-replay")
                                  }, decryptS: { sDecrypt.importLog(entry); openWindow(id: "s-decryption") },
-                                 showFormatted: $logs.detailFormatted, canFormat: $logs.canFormatDetail)
+                                 tools: logs, showFormatted: $logs.detailFormatted, canFormat: $logs.canFormatDetail)
                         .frame(height: logs.inspectorFullscreen ? geometry.size.height : height - 10)
                 }
             }

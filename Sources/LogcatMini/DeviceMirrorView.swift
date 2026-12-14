@@ -31,11 +31,13 @@ struct DeviceMirrorPanel: View {
                         }
                     }
                 Menu {
+                    Toggle("仅手动获取（切换会重连投屏）", isOn: Binding(get: { mirror.manualClipboard }, set: mirror.setManualClipboard))
+                    Divider()
                     Button("复制手机所选文字（⌘C）", action: mirror.copySelection)
                     Button("获取手机剪贴板", action: mirror.copyDeviceClipboard)
                 } label: { Image(systemName: "doc.on.clipboard") }
                     .menuStyle(.borderlessButton).fixedSize().disabled(!mirror.isStreaming)
-                    .help("手机复制的文字会自动同步到 Mac；也可手动获取剪贴板")
+                    .help(mirror.manualClipboard ? "仅手动获取手机剪贴板" : "手机复制的文字会自动同步到 Mac；也可手动获取剪贴板")
                     .accessibilityLabel("手机剪贴板")
                 ScreenshotControl(takingScreenshot: media.takingScreenshot, canCapture: canCapture,
                                   compact: true, save: takeScreenshot, copy: copyScreenshot)
@@ -116,7 +118,7 @@ struct DeviceMirrorPanel: View {
             Text(textError ? "文字过长，请缩短后发送。" : "回车发送文字 · 拖入 APK 安装到此手机")
                 .font(.system(size: 10)).foregroundColor(textError ? palette.warning : palette.muted)
                 .padding(.horizontal, 8).padding(.vertical, 10)
-                .help("手机复制的文字会自动同步到 Mac。点画面后按 ⌘C 复制手机所选文字，⌘V 粘贴到手机；中文也可在上方输入后发送。发送文字会写入手机剪贴板。")
+                .help("可在剪贴板菜单切换自动同步。点画面后按 ⌘C 复制手机所选文字，⌘V 粘贴到手机；中文也可在上方输入后发送。发送文字会写入手机剪贴板。")
         }.background(palette.panel)
             .onChange(of: mirror.serial) { _ in text = ""; textError = false; showingDeviceInfo = false }
             .onChange(of: mirror.isStreaming) { streaming in if !streaming { showingDeviceInfo = false } }
@@ -162,17 +164,25 @@ private struct APKInstallStatus: View {
     }
 }
 
-private struct MirrorSurface: NSViewRepresentable {
+struct MirrorSurface: NSViewRepresentable {
     let mirror: DeviceMirrorController
+    var acceptsAPK = true
     func makeNSView(context: Context) -> MirrorSurfaceView {
         let view = MirrorSurfaceView()
+        if !acceptsAPK {
+            view.unregisterDraggedTypes()
+            view.setAccessibilityHelp("点击或拖动操作当前手机工具，滚轮滑动，右键返回。")
+        }
         view.mirror = mirror
-        mirror.frames.display = { [weak view] pixel in view?.display(pixel) }
-        view.display(mirror.frames.latest)
+        mirror.frames.attach(view)
         return view
     }
     func updateNSView(_ view: MirrorSurfaceView, context: Context) { view.mirror = mirror }
-    static func dismantleNSView(_ view: MirrorSurfaceView, coordinator: ()) { view.cancelTouch(); view.mirror = nil }
+    static func dismantleNSView(_ view: MirrorSurfaceView, coordinator: ()) {
+        view.cancelTouch()
+        view.mirror?.frames.detach(view)
+        view.mirror = nil
+    }
 }
 
 final class MirrorSurfaceView: NSView {
@@ -194,7 +204,7 @@ final class MirrorSurfaceView: NSView {
         videoLayer.videoGravity = .resizeAspect
         layer?.addSublayer(videoLayer)
         setAccessibilityElement(true); setAccessibilityRole(.image)
-        setAccessibilityLabel("手机投屏画面"); setAccessibilityHelp("点击或拖动操作手机，息屏时点击画面或黑边可唤醒，滚轮滑动，右键返回。Command C 复制手机所选文字，Command V 粘贴到手机。手机复制的文字自动同步到 Mac。拖入一个 APK 安装到当前手机。")
+        setAccessibilityLabel("手机投屏画面"); setAccessibilityHelp("点击或拖动操作手机，息屏时点击画面或黑边可唤醒，滚轮滑动，右键返回。Command C 复制手机所选文字，Command V 粘贴到手机。剪贴板菜单可切换同步模式。拖入一个 APK 安装到当前手机。")
         registerForDraggedTypes([.fileURL])
         resignObserver = NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.cancelTouch() }

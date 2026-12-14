@@ -37,6 +37,8 @@ struct CaptureRecord: Codable, Identifiable, Equatable, Sendable {
     @Published var error: String?
     private var folders: [URL] = []
     private let catalogURL: URL
+    // Live log identities expire at quit and never enter the media catalog.
+    private(set) var logSessions: [UUID:UUID] = [:]
 
     init(catalogURL: URL? = nil) {
         self.catalogURL = catalogURL ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -87,11 +89,14 @@ struct CaptureRecord: Codable, Identifiable, Equatable, Sendable {
         // A random suffix also avoids overwriting files during rapid captures or after clock changes.
         return directory.appendingPathComponent("\(kind.title)-\(safe)-\(formatter.string(from: now))-\(UUID().uuidString.prefix(8)).\(kind.fileExtension)")
     }
-    func add(kind: CaptureKind, url: URL, deviceName: String, serial: String, createdAt: Date, duration: Int? = nil) {
+    func add(kind: CaptureKind, url: URL, deviceName: String, serial: String, createdAt: Date, duration: Int? = nil, logSession: UUID? = nil) {
         let url = url.standardizedFileURL
         guard FileManager.default.fileExists(atPath: url.path) else { return }
+        for record in records where record.url == url { logSessions[record.id] = nil }
         records.removeAll { $0.url == url }
-        records.append(CaptureRecord(id: UUID(), kind: kind, url: url, createdAt: createdAt, deviceName: deviceName, serial: serial, duration: duration))
+        let id = UUID()
+        logSessions[id] = logSession
+        records.append(CaptureRecord(id: id, kind: kind, url: url, createdAt: createdAt, deviceName: deviceName, serial: serial, duration: duration))
         records.sort { $0.createdAt > $1.createdAt }
         let parent = url.deletingLastPathComponent()
         if !folders.contains(parent) { folders.append(parent) }

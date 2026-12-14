@@ -21,6 +21,7 @@ import Darwin
     @Published private(set) var installed = false
     @Published var configurationError: String?
     var onSaved: ((String) -> Void)?
+    var onInstallMark: ((Target, String, String) -> Void)?
     var onInstalled: ((Target, String) async -> Void)?
     var installationAllowed: () -> Bool = { true }
     private let defaults: UserDefaults
@@ -230,6 +231,9 @@ import Darwin
                     throw LocalBuildError.message("手机未返回安装成功；未卸载原应用。\n" + String(install.suffix(1200)))
                 }
                 installed = true
+                let version = badging.components(separatedBy: "versionName='").dropFirst().first?.split(separator: "'").first.map(String.init)
+                let info = [project.packageID, version, project.variant, branch].compactMap { $0 }.filter { !$0.isEmpty }
+                onInstallMark?(target, project.packageID, info.joined(separator: " · "))
                 await onInstalled?(target, project.packageID)
                 try Task.checkCancellation()
                 transition(.launching, "安装成功，正在启动并检查应用进程")

@@ -150,12 +150,12 @@ struct LocalBuildToolbar: View {
                         builds.edit(project.packageID)
                         if !builds.start(project, target: target) { openWindow(id: "local-build") }
                     }
-                } label: { Label("编译并运行", systemImage: "play.fill") }
+                } label: { Label("编译并运行", systemImage: "play.fill").labelStyle(LogToolLabelStyle(compact: compact)) }.help("编译并运行")
                     .disabled(model.localBuildTarget == nil || builds.detecting || model.mirror.installer.isInstalling)
                 Text(project.variant).foregroundColor(.secondary).lineLimit(1).truncationMode(.middle).frame(maxWidth: compact ? 100 : 180).help(project.variant)
                 Button { builds.edit(project.packageID); openWindow(id: "local-build") } label: { Image(systemName: "gearshape") }.help("本地项目配置与构建输出")
             } else {
-                Button { builds.edit(model.selectedPackage); openWindow(id: "local-build") } label: { Label("关联本地项目", systemImage: "hammer") }
+                Button { builds.edit(model.selectedPackage); openWindow(id: "local-build") } label: { Label("关联本地项目", systemImage: "hammer").labelStyle(LogToolLabelStyle(compact: compact)) }.help("关联本地项目")
             }
             if !builds.busy && builds.stage != .idle {
                 Button { openWindow(id: "local-build") } label: {

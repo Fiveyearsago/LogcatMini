@@ -11,8 +11,8 @@ final class MirrorSession: @unchecked Sendable {
     private let lock = NSLock()
     private var cancelled = false
     private var child: Process?
-    private var video: MirrorSocket?
-    private var control: MirrorSocket?
+    private var video: ADBForwardSocket?
+    private var control: ADBForwardSocket?
     private var diagnostic = Data()
     private var worker: Task<Void, Never>?
     private var finished = false
@@ -24,6 +24,7 @@ final class MirrorSession: @unchecked Sendable {
     var onFrame: (CVPixelBuffer) -> Void = { _ in }
     var onEnd: (String) -> Void = { _ in }
     var onKeyboardNotice: @Sendable (String) -> Void = { _ in }
+    var autoClipboard = true
     var onClipboard: @Sendable (String) -> Void = { _ in }
 
     init(path: String, serial: String, server: URL) { self.path = path; self.serial = serial; self.server = server }
@@ -92,7 +93,7 @@ final class MirrorSession: @unchecked Sendable {
             process.arguments = ["-s", serial, "shell", "CLASSPATH=" + remote, "app_process", "/", "com.genymobile.scrcpy.Server",
                                  MirrorProtocol.serverVersion, "scid=" + identifier, "log_level=warn", "audio=false", "control=true",
                                  "tunnel_forward=true", "video_codec=h264", "max_size=1280", "max_fps=30", "video_bit_rate=4000000",
-                                 "clipboard_autosync=true", "power_on=true", "cleanup=false"]
+                                 "clipboard_autosync=\(autoClipboard)", "power_on=true", "cleanup=false"]
             process.standardInput = FileHandle.nullDevice
             process.standardOutput = pipe; process.standardError = pipe
             // Atomic with stop: a cancelled startup must never launch a late child.
@@ -104,12 +105,12 @@ final class MirrorSession: @unchecked Sendable {
                     self?.appendDiagnostic(data)
                 }
             }
-            var first: MirrorSocket?
+            var first: ADBForwardSocket?
             let deadline = Date().addingTimeInterval(10)
             while Date() < deadline {
                 try checkCancellation()
                 do {
-                    let socket = try MirrorSocket(port: number)
+                    let socket = try ADBForwardSocket(port: number)
                     try register(socket, video: true)
                     guard try socket.read(count: 1) == Data([0]) else { throw MirrorError.message("投屏握手失败。") }
                     first = socket; break
@@ -120,7 +121,7 @@ final class MirrorSession: @unchecked Sendable {
                 }
             }
             guard let first else { throw MirrorError.message("投屏连接超时，请检查 USB 调试授权后重试。") }
-            let input = try MirrorSocket(port: number)
+            let input = try ADBForwardSocket(port: number)
             try register(input, video: false)
             input.setReadTimeout(seconds: 0)
             DispatchQueue.global(qos: .utility).async { [weak self] in
@@ -176,7 +177,7 @@ final class MirrorSession: @unchecked Sendable {
         guard !cancelled else { throw CancellationError() }
         try process.run(); child = process
     }
-    private func register(_ socket: MirrorSocket, video: Bool) throws {
+    private func register(_ socket: ADBForwardSocket, video: Bool) throws {
         lock.lock(); defer { lock.unlock() }
         guard !cancelled else { socket.shutdown(); throw CancellationError() }
         if video { self.video?.shutdown(); self.video = socket }
@@ -190,59 +191,4 @@ final class MirrorSession: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }; return String(decoding: diagnostic, as: UTF8.self)
     }
     private func markFinished() { lock.lock(); finished = true; lock.unlock() }
-}
-
-private final class MirrorSocket: @unchecked Sendable {
-    private var descriptor: Int32
-    init(port: UInt16) throws {
-        descriptor = Darwin.socket(AF_INET, SOCK_STREAM, 0)
-        guard descriptor >= 0 else { throw MirrorError.message("无法打开本机投屏连接。") }
-        var noSignal: Int32 = 1
-        setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout.size(ofValue: noSignal)))
-        var timeout = timeval(tv_sec: 2, tv_usec: 0)
-        setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
-        setsockopt(descriptor, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
-        var address = sockaddr_in()
-        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size); address.sin_family = sa_family_t(AF_INET)
-        address.sin_port = port.bigEndian; address.sin_addr.s_addr = inet_addr("127.0.0.1")
-        let result = withUnsafePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
-        }
-        if result != 0 {
-            Darwin.close(descriptor); descriptor = -1
-            throw MirrorError.message("无法连接手机投屏服务。")
-        }
-    }
-    // shutdown wakes blocking reads. Actual close waits until all readers release this object,
-    // preventing a stopped session from reading a reused file descriptor.
-    func shutdown() { Darwin.shutdown(descriptor, SHUT_RDWR) }
-    deinit { if descriptor >= 0 { Darwin.close(descriptor) } }
-    func setReadTimeout(seconds: Int) {
-        var timeout = timeval(tv_sec: seconds, tv_usec: 0)
-        setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
-    }
-    func read(count: Int) throws -> Data {
-        var data = Data(count: count)
-        try data.withUnsafeMutableBytes { bytes in
-            var offset = 0
-            while offset < count {
-                let received = Darwin.recv(descriptor, bytes.baseAddress!.advanced(by: offset), count - offset, 0)
-                if received < 0 && errno == EINTR { continue }
-                guard received > 0 else { throw MirrorError.message("手机投屏连接已断开或超时，请重新连接。") }
-                offset += received
-            }
-        }
-        return data
-    }
-    func write(_ data: Data) throws {
-        try data.withUnsafeBytes { bytes in
-            var offset = 0
-            while offset < bytes.count {
-                let sent = Darwin.send(descriptor, bytes.baseAddress!.advanced(by: offset), bytes.count - offset, 0)
-                if sent < 0 && errno == EINTR { continue }
-                guard sent > 0 else { throw MirrorError.message("手机控制连接已断开。") }
-                offset += sent
-            }
-        }
-    }
 }

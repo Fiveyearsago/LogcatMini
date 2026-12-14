@@ -1,6 +1,20 @@
 import Foundation
 
 public enum LogSearch {
+    /// Scan a snapshot on a worker; cancellation must not publish a partial result.
+    public static func matchingLogIDs(in entries: [LogEntry], query: String, shouldCancel: () -> Bool = { false }) -> [String]? {
+        guard !query.isEmpty else { return [] }
+        var matches: [String] = []
+        for (index, entry) in entries.enumerated() {
+            if index % 256 == 0 && shouldCancel() { return nil }
+            // UTF-16 search also matches the highlighter and avoids Swift range conversion per row.
+            if (entry.fullText as NSString).range(of: query, options: .caseInsensitive).location != NSNotFound {
+                matches.append(String(entry.id))
+            }
+        }
+        return shouldCancel() ? nil : matches
+    }
+
     /// Non-overlapping, case-insensitive literal matches, expressed in UTF-16 for AppKit.
     public static func ranges(in text: String, query: String) -> [NSRange] {
         guard !query.isEmpty else { return [] }

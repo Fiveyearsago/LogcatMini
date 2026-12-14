@@ -183,11 +183,13 @@ final class LogStabilityTests: XCTestCase {
         XCTAssertEqual(inbox.drain().0.map(\.message), ["second"])
     }
 
-    @MainActor func testLargeHistoryAppendWorkload() throws {
+    @MainActor func testLargeHistoryAppendWorkload() async throws {
         let model = model(); defer { model.shutdown() }
         let history = (1...100_000).map { entry(UInt64($0), "event=background index=\($0)") }
         model.query = "needle|error"; model.regex = false
         model.ingest(history)
+        for _ in 0..<1_000 where model.filtering { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertFalse(model.filtering)
         let start = CFAbsoluteTimeGetCurrent()
         for batch in 0..<30 {
             model.ingest((1...100).map { entry(UInt64(100_000 + batch * 100 + $0), "needle value=\($0)") })

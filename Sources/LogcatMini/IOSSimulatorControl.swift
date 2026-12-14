@@ -17,22 +17,32 @@ enum IOSSimulatorGeometry {
     }
 }
 
-/// Owns one helper and one immutable simulator target. Writes and shutdown are ordered off the UI thread.
-final class IOSSimulatorSession: @unchecked Sendable {
+/// Owns one helper and one immutable device target. Writes and shutdown are ordered off the UI thread.
+final class IOSControlSession: @unchecked Sendable {
     private let process = Process(), input = Pipe(), output = Pipe()
-    private let writes = DispatchQueue(label: "LogcatMini.simulator-input")
+    private let writes = DispatchQueue(label: "LogcatMini.ios-input")
     private let lock = NSLock()
     private var stopped = false
     var receive: (@Sendable ([String: Any]) -> Void)?
-    init(developer: String, udid: String, frames: Bool = true, executable: URL? = nil) throws {
+    convenience init(developer: String, udid: String, frames: Bool = true, executable: URL? = nil) throws {
         let candidates = [Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("IOSSimulatorBridge"),
                           URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent().appendingPathComponent("IOSSimulatorBridge"),
                           URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(".build/debug/IOSSimulatorBridge")].compactMap { $0 }
         guard let helper = executable ?? candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0.path) }) else {
             throw LocalBuildError.message("缺少模拟器控制组件，请重新构建并安装 Logcat Mini。")
         }
+        self.init(helper: helper, arguments: [developer, udid] + (frames ? ["--frames"] : []))
+    }
+    convenience init(device: IOSDevice, team: String) throws {
+        guard device.kind == .usb, let folder = Bundle.module.url(forResource: "IOSPhysicalControl", withExtension: nil) else {
+            throw LocalBuildError.message("缺少真机控制组件，请重新构建 Logcat Mini。")
+        }
+        self.init(helper: URL(fileURLWithPath: "/usr/bin/python3"),
+                  arguments: ["-I", "-u", folder.appendingPathComponent("control.py").path, device.udid, team])
+    }
+    private init(helper: URL, arguments: [String]) {
         process.executableURL = helper
-        process.arguments = [developer, udid] + (frames ? ["--frames"] : [])
+        process.arguments = arguments
         process.standardInput = input; process.standardOutput = output; process.standardError = FileHandle.nullDevice
         // A helper exiting between isRunning and write must never deliver SIGPIPE to the Mac app.
         _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
@@ -56,13 +66,13 @@ final class IOSSimulatorSession: @unchecked Sendable {
                 }
                 scanned = buffer.count
                 if buffer.count > 64_000_000 {
-                    receive?(["event": "error", "message": "模拟器画面数据过大，请重新连接投屏。"])
+                    receive?(["event": "error", "message": "设备画面数据过大，请重新连接投屏。"])
                     stop(); break
                 }
             }
             process.waitUntilExit()
             lock.lock(); let expected = stopped; lock.unlock()
-            if !expected { receive?(["event": "closed", "message": "模拟器连接已结束，请重新连接投屏。"] ) }
+            if !expected { receive?(["event": "closed", "message": "设备控制连接已结束，请重新连接投屏。"] ) }
         }
     }
     func send(_ object: [String: Any]) {
@@ -86,18 +96,18 @@ final class IOSSimulatorSession: @unchecked Sendable {
     deinit { try? input.fileHandleForWriting.close() }
 }
 
-struct IOSSimulatorSurface: NSViewRepresentable {
+struct IOSMirrorSurface: NSViewRepresentable {
     @ObservedObject var preview: IOSPreviewController
-    func makeNSView(context: Context) -> IOSSimulatorSurfaceView { IOSSimulatorSurfaceView() }
-    func updateNSView(_ view: IOSSimulatorSurfaceView, context: Context) {
+    func makeNSView(context: Context) -> IOSMirrorSurfaceView { IOSMirrorSurfaceView() }
+    func updateNSView(_ view: IOSMirrorSurfaceView, context: Context) {
         if view.deviceID != preview.target?.id || (!preview.controllable && view.enabled) { view.releaseInput() }
         view.preview = preview; view.deviceID = preview.target?.id; view.enabled = preview.controllable
         view.image = preview.image
     }
-    static func dismantleNSView(_ view: IOSSimulatorSurfaceView, coordinator: ()) { view.releaseInput(); view.preview = nil }
+    static func dismantleNSView(_ view: IOSMirrorSurfaceView, coordinator: ()) { view.releaseInput(); view.preview = nil }
 }
 
-final class IOSSimulatorSurfaceView: NSView, NSTextInputClient {
+final class IOSMirrorSurfaceView: NSView, NSTextInputClient {
     weak var preview: IOSPreviewController?
     var deviceID: String?
     var enabled = false
@@ -111,8 +121,8 @@ final class IOSSimulatorSurfaceView: NSView, NSTextInputClient {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override init(frame: NSRect) {
         super.init(frame: frame)
-        setAccessibilityElement(true); setAccessibilityRole(.image); setAccessibilityLabel("模拟器交互画面")
-        setAccessibilityHelp("点击、拖动或滚动操作模拟器；点击输入框后可键盘输入，支持中文和粘贴。")
+        setAccessibilityElement(true); setAccessibilityRole(.image); setAccessibilityLabel("iOS 交互画面")
+        setAccessibilityHelp("点击、拖动或滚动操作设备；点击输入框后可键盘输入，支持中文和粘贴。")
         blur = NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in self?.releaseInput() }
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }

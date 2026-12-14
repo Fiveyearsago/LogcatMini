@@ -16,6 +16,7 @@ struct BastionView: View {
     @ObservedObject var manager: BastionManager
     @ObservedObject var appearance: AppearanceSettings
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.workspaceActive) private var workspaceActive
     private var palette: ThemePalette { appearance.theme.palette(for: colorScheme) }
     @Binding var sheet: BastionSheet?
     @State private var deleting: BastionApp?
@@ -86,13 +87,13 @@ struct BastionView: View {
                 do { try manager.removeApp(app) } catch { manager.error = error.localizedDescription }
             }
         } message: { app in Text("从本机应用列表移除「\(app.name)」。") }
-        .alert("跳板机管理", isPresented: Binding(get: { manager.error != nil }, set: { if !$0 { manager.error = nil } })) {
+        .alert("跳板机管理", isPresented: Binding(get: { workspaceActive && manager.error != nil }, set: { if !$0 { manager.error = nil } })) {
             Button("好") { manager.error = nil }
         } message: { Text(manager.error ?? "") }
-        .task { await manager.refreshAll() }
-        .task(id: manager.transitioning) {
+        .task(id: workspaceActive) { if workspaceActive { await manager.refreshAll() } }
+        .task(id: "\(workspaceActive):\(manager.transitioning.sorted())") {
             let targets = manager.transitioning
-            guard !targets.isEmpty else { return }
+            guard workspaceActive, !targets.isEmpty else { return }
             // Follow a transition for two minutes while this tab is visible. A refresh is always available afterward.
             for _ in 0..<24 {
                 do { try await Task.sleep(nanoseconds: 5_000_000_000) } catch { return }

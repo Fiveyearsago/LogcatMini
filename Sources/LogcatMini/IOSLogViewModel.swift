@@ -30,7 +30,7 @@ import LogcatCore
     private var session = UUID()
     private var processRequest = UUID()
     private let stream = LogStream()
-    private let inbox = LogInbox()
+    private var inbox: LogInbox { logs.captureInbox }
     private var timer: Timer?
     private var pollTimer: Timer?
     private var names: [String: String] = [:]
@@ -44,9 +44,12 @@ import LogcatCore
         idfa = IOSIDFAController(defaults: defaults)
         favoriteApps = defaults.data(forKey: "ios.favoriteMetadata").flatMap { try? JSONDecoder().decode([IOSLogProcess].self, from: $0) } ?? []
         includeSystem = defaults.bool(forKey: "ios.includeSystem")
-        logs.adbPath = nil
+        logs.isIOS = true; logs.adbPath = nil
         processInput = logs.selectedPackage
         logChanges = logs.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+        builds.onInstallMark = { [weak self] device, package, info in
+            self?.logs.recordInstall(device: device.id, package: package, info: info)
+        }
         builds.onInstalled = { [weak self] device, id in
             guard let self, self.device?.id == device.id else { return }
             await self.refreshProcesses()
@@ -54,7 +57,10 @@ import LogcatCore
             self.selectApp(app); if !self.logs.running { self.start() }
         }
     }
-    var device: IOSDevice? { devices.first { $0.id == logs.selectedSerial } }
+    var device: IOSDevice? {
+        guard let d = devices.first(where: { $0.id == logs.selectedSerial }) else { return nil }
+        return IOSDevice(udid: d.udid, name: logs.alias(d.id, original: d.name), kind: d.kind)
+    }
     var canStart: Bool {
         guard let device else { return false }
         if !logs.selectedPackage.isEmpty && !logs.selectedPackage.hasPrefix("process:"), !processes.contains(where: { $0.id == logs.selectedPackage }) { return false }
@@ -269,7 +275,6 @@ import LogcatCore
     func toggleCapture() { if logs.running { stop() } else { start() } }
     func clear() { _ = inbox.drain(); logs.clear() }
     private func flush(limit: Int? = 1_000) {
-        let (entries, lost) = inbox.drain(limit: limit)
-        if !entries.isEmpty || lost > 0 { logs.ingest(entries, lost: lost) }
+        logs.flush(limit: limit)
     }
 }

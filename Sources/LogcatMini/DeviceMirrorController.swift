@@ -28,6 +28,16 @@ import LogcatCore
     private var generation = UUID()
     private var currentPath: String?
     private var requested = false
+    @Published private(set) var manualClipboard = false
+    func setDeviceName(_ value: String) { deviceName = value }
+    func setManualClipboard(_ manual: Bool) {
+        guard manual != manualClipboard, !serial.isEmpty else { return }
+        defaults.set(manual, forKey: "mirror.manualClipboard." + serial)
+        manualClipboard = manual
+        if requested {
+            connect(path: currentPath, device: AndroidDevice(id: serial, name: deviceName, state: "device"))
+        }
+    }
     var isStreaming: Bool { state == .streaming }
 
     init(defaults: UserDefaults = .standard) {
@@ -40,6 +50,7 @@ import LogcatCore
         requested = true
         serial = device?.id ?? ""; deviceName = device?.name ?? ""
         currentPath = path
+        manualClipboard = defaults.bool(forKey: "mirror.manualClipboard." + serial)
         guard let path else { state = .failed("请先在设置中选择 ADB。"); return }
         guard let device, device.ready else { state = .failed("请连接手机并允许 USB 调试，然后重连投屏。"); return }
         let resources = Bundle.main.url(forResource: "LogcatMini_LogcatMini", withExtension: "bundle")
@@ -51,6 +62,7 @@ import LogcatCore
         state = .connecting
         let token = generation
         let session = MirrorSession(path: path, serial: device.id, server: runtime.appendingPathComponent("scrcpy-server"))
+        session.autoClipboard = !manualClipboard
         frames.activate(token) { [weak self] pixel in
             guard let self, self.generation == token else { return }
             let size = CGSize(width: CVPixelBufferGetWidth(pixel), height: CVPixelBufferGetHeight(pixel))
@@ -181,7 +193,16 @@ final class MirrorFrameDelivery: @unchecked Sendable {
     private var pending: CVPixelBuffer?
     private var scheduled = false
     @MainActor private var onFrame: ((CVPixelBuffer) -> Void)?
-    @MainActor var display: ((CVPixelBuffer?) -> Void)?
+    // The log workspace and the project tool can display the same session at once.
+    @MainActor private var surfaces = NSHashTable<MirrorSurfaceView>.weakObjects()
+    @MainActor func attach(_ view: MirrorSurfaceView) {
+        surfaces.add(view)
+        view.display(latest)
+    }
+    @MainActor func detach(_ view: MirrorSurfaceView) { surfaces.remove(view) }
+    @MainActor private func display(_ frame: CVPixelBuffer?) {
+        for surface in surfaces.allObjects { surface.display(frame) }
+    }
     @MainActor private(set) var latest: CVPixelBuffer?
     @MainActor func activate(_ token: UUID, onFrame: @escaping (CVPixelBuffer) -> Void) {
         clear(); lock.lock(); self.token = token; lock.unlock(); self.onFrame = onFrame
@@ -196,10 +217,10 @@ final class MirrorFrameDelivery: @unchecked Sendable {
     }
     @MainActor private func deliver() {
         lock.lock(); let pixel = pending; pending = nil; scheduled = false; lock.unlock()
-        if let pixel { latest = pixel; onFrame?(pixel); display?(pixel) }
+        if let pixel { latest = pixel; onFrame?(pixel); display(pixel) }
     }
     @MainActor func clear() {
         lock.lock(); token = UUID(); pending = nil; lock.unlock()
-        latest = nil; onFrame = nil; display?(nil)
+        latest = nil; onFrame = nil; display(nil)
     }
 }

@@ -73,7 +73,10 @@ struct IOSDeviceToolbar: View {
     var body: some View {
         HStack(spacing: 12) {
             Menu {
-                ForEach(ios.devices) { device in Button(device.title) { Task { await ios.selectDevice(device.id) } } }
+                ForEach(ios.devices) { device in Button(ios.logs.alias(device.id, original: device.title)) { Task { await ios.selectDevice(device.id) } } }
+                if let current = ios.devices.first(where: { $0.id == ios.logs.selectedSerial }) {
+                    Button("设置设备别名…") { ios.logs.toolsSheet = .alias(current.id, current.name) }
+                }
                 Divider(); Button("刷新设备") { Task { await ios.refreshDevices() } }
                 Button("设备信息", action: ios.showDeviceInfo).disabled(ios.device == nil)
                 Button("安装并运行 .app…") { if let device = ios.device { builds.chooseApp(device: device); openWindow(id: "ios-build") } }.disabled(builds.busy || ios.device == nil)
@@ -136,7 +139,7 @@ struct IOSPreviewPanel: View {
             GeometryReader { geometry in
                 ZStack {
                     Color.black
-                    if preview.image != nil, ios.device?.kind == .simulator { IOSSimulatorSurface(preview: preview) }
+                    if preview.image != nil, preview.controllable || ios.device?.kind == .simulator { IOSMirrorSurface(preview: preview) }
                     else if let image = preview.image { Image(nsImage: image).resizable().scaledToFit().frame(width: geometry.size.width, height: geometry.size.height) }
                     else if preview.loading { ProgressView().colorScheme(.dark) }
                     else { Text(preview.error ?? "等待设备画面").font(.caption).foregroundColor(.white).padding().textSelection(.enabled) }
@@ -153,18 +156,24 @@ struct IOSPreviewPanel: View {
                     }
                     return true
                 }
-            Text(preview.liveFrames ? "原画 · 点击 / 拖动 / 滚动" : "画面预览约每秒刷新一次").font(.caption).foregroundStyle(.secondary)
+            Text(preview.liveFrames ? (ios.device?.kind == .usb ? "真机控制 · 点击 / 拖动 / 滚动" : "原画 · 点击 / 拖动 / 滚动") : "画面预览约每秒刷新一次").font(.caption).foregroundStyle(.secondary)
             if let error = preview.error, preview.image != nil { Text(error).font(.caption).foregroundColor(palette.warning).textSelection(.enabled) }
-            if ios.device?.kind == .simulator {
-                if let error = preview.controlError { Text(error).font(.caption).foregroundColor(palette.warning).textSelection(.enabled) }
+            if let error = preview.controlError {
+                ScrollView { Text(error).font(.caption).foregroundColor(palette.warning).textSelection(.enabled) }
+                    .frame(maxHeight: 58)
+            }
+            if ios.device?.kind == .usb {
+                IOSPhoneControlOptions(preview: preview)
+            }
+            if ios.device?.kind == .simulator || preview.controllable {
                 HStack {
                     TextField("先点设备输入框，再输入文字", text: $inputText).textFieldStyle(.roundedBorder).onSubmit(sendText)
                     Button("发送", action: sendText).disabled(inputText.isEmpty)
                 }.disabled(!preview.controllable)
                 Text("点击画面后可直接键盘输入 · 支持中文、⌘V 粘贴").font(.caption).foregroundStyle(.secondary)
+            }
+            if ios.device?.kind == .simulator {
                 Button("打开 \(preview.hostAppName)", action: preview.openSimulator)
-            } else {
-                Text("请在 iPhone 上操作；此预览不注入触控或键盘事件。").font(.caption).foregroundStyle(.secondary)
             }
             Button("安装并运行 .app…") {
                 if let device = ios.device { ios.builds.chooseApp(device: device); openWindow(id: "ios-build") }
@@ -173,4 +182,44 @@ struct IOSPreviewPanel: View {
         }.padding(12).background(palette.panel)
     }
     private func sendText() { if preview.sendText(inputText) { inputText = "" } }
+}
+
+private struct IOSPhoneControlOptions: View {
+    @ObservedObject var preview: IOSPreviewController
+    @AppStorage("ios.physicalControl.team") private var team = ""
+    @State private var teams: [IOSSigningTeam] = []
+
+    var body: some View {
+        VStack(spacing: 6) {
+            if preview.controllable {
+                Button("停止电脑控制", action: preview.stopControl)
+            } else if preview.preparingControl {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text("正在准备真机控制…").font(.caption)
+                    Button("取消", action: preview.stopControl)
+                }
+            } else {
+                HStack {
+                    TextField("Apple Team ID", text: $team).textFieldStyle(.roundedBorder)
+                    if !teams.isEmpty {
+                        Menu("签名团队") {
+                            ForEach(teams) { item in
+                                Button("\(item.name) · \(item.id)") { team = item.id }
+                            }
+                        }.fixedSize()
+                    }
+                }
+                Button("启用鼠标和键盘") { preview.enablePhoneControl(team: team) }
+                Text("首次启用会用所选团队签名，并通过 USB 安装控制助手。请解锁 iPhone 并开启开发者模式。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }.task {
+            teams = await Task.detached { IOSSigningTeam.available() }.value
+            if team.isEmpty {
+                team = UserDefaults.standard.string(forKey: "ios.idfa.team") ?? ""
+                if team.isEmpty, teams.count == 1 { team = teams[0].id }
+            }
+        }
+    }
 }

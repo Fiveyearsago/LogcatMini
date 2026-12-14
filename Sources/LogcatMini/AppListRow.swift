@@ -64,6 +64,10 @@ struct AppListRow: View {
                         }
                         Divider()
                     }
+                    Button("项目验证…") {
+                        model.selectPackage(id)
+                        openWindow(id: "project-check")
+                    }.disabled(!available)
                     Button("关联 / 配置本地项目…") { builds.edit(id); openWindow(id: "local-build") }
                     if let project = builds.project(for: id) {
                         Button("编译并运行到当前手机") {

@@ -2,6 +2,7 @@ import SwiftUI
 import AppKit
 
 final class ApplicationDelegate: NSObject, NSApplicationDelegate {
+    weak var archive: LogArchive?
     weak var model: LogViewModel?
     weak var displayModel: LogViewModel?
     weak var iosModel: IOSLogViewModel?
@@ -15,7 +16,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
         // It is confined to this app; no global shortcut or accessibility permission.
         keyboardMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard NSApp.modalWindow == nil else { return event }
-            if event.window?.firstResponder is IOSSimulatorSurfaceView { return event }
+            if event.window?.firstResponder is IOSMirrorSurfaceView { return event }
             let inLogs = event.window?.title == "Logcat Mini" && self?.displayModel != nil
             if event.window?.title == "模拟接口请求", event.keyCode == 53,
                event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
@@ -26,6 +27,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
                event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
                 if self?.displayModel?.closeFind() == true { return nil }
                 if self?.displayModel?.inspectorFullscreen == true { self?.displayModel?.inspectorFullscreen = false; return nil }
+                if self?.displayModel?.endInspection() == true { return nil }
                 if self?.displayModel?.logFullscreen == true { self?.displayModel?.logFullscreen = false; return nil }
             }
             guard let appearance = self?.appearance,
@@ -47,9 +49,14 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
         guard let model else { return .terminateNow }
         let media = model.media
         let ios = iosModel
-        guard media.recording || media.saving || media.takingScreenshot || model.mirror.hasPendingSessions || model.builds.busy || model.builds.detecting || ios?.media.busy == true || ios?.media.takingScreenshot == true || ios?.builds.busy == true else { return .terminateNow }
+        let offline = archive?.logs
+        guard model.exportProgress != nil || ios?.logs.exportProgress != nil || offline?.exportProgress != nil || media.recording || media.saving || media.takingScreenshot || model.mirror.hasPendingSessions || model.builds.busy || model.builds.detecting || ios?.media.busy == true || ios?.media.takingScreenshot == true || ios?.builds.busy == true else { return .terminateNow }
         Task {
+            async let androidExport: Void = model.waitForExport()
             let androidAllowed = await media.finishBeforeQuit()
+            await androidExport
+            await ios?.logs.waitForExport()
+            await offline?.waitForExport()
             let iosAllowed = await ios?.media.finishBeforeQuit() ?? true
             let allowed = androidAllowed && iosAllowed
             if allowed { await model.builds.finishBeforeQuit(); await model.mirror.finishBeforeQuit(); await ios?.builds.finishBeforeQuit() }
@@ -64,13 +71,16 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-private enum MainTab {
+enum MainTab {
     case android, ios, bastion
 }
 
 @main struct LogcatMiniApp: App {
     @NSApplicationDelegateAdaptor(ApplicationDelegate.self) private var delegate
     @StateObject private var model = LogViewModel()
+    @StateObject private var archive = LogArchive()
+    @FocusedValue(\.archiveFocused) private var archiveFocused
+    @Environment(\.openWindow) private var openWindow
     @StateObject private var ios = IOSLogViewModel()
     @StateObject private var bastion = BastionManager()
     @State private var bastionSheet: BastionSheet?
@@ -80,6 +90,10 @@ private enum MainTab {
     @StateObject private var sDecrypt = LogSDecryptionStore()
     private var showingIOS: Bool { selectedTab == .ios }
     private var logModel: LogViewModel? {
+        if archiveFocused == true { return archive.logs }
+        return currentLiveModel
+    }
+    private var currentLiveModel: LogViewModel? {
         switch selectedTab {
         case .android: return model
         case .ios: return ios.logs
@@ -91,27 +105,44 @@ private enum MainTab {
     var body: some Scene {
         Window("Logcat Mini", id: "main") {
             VStack(spacing: 0) {
-                WorkspaceTabBar(selectedTab: $selectedTab, appearance: appearance)
-                switch selectedTab {
-                case .android:
-                    ContentView(model: model, appearance: appearance, replay: replay, sDecrypt: sDecrypt) { favorite in
-                        bastionSheet = .app(favorite, focusAddress: true)
-                        selectedTab = .bastion
+                WorkspaceTabBar(selectedTab: $selectedTab, appearance: appearance, title: showingIOS ? ios.sessionTitle : model.favoriteMetadata[model.selectedPackage]?.label ?? model.sessionTitle)
+                ZStack {
+                    RetainedWorkspace(active: selectedTab == .android) {
+                        ContentView(model: model, appearance: appearance, replay: replay, sDecrypt: sDecrypt) { favorite in
+                            bastionSheet = .app(favorite, focusAddress: true)
+                            selectedTab = .bastion
+                        }
                     }
-                case .ios:
-                    IOSLogView(ios: ios, logs: ios.logs, appearance: appearance, replay: replay, sDecrypt: sDecrypt)
-                case .bastion:
-                    BastionView(manager: bastion, appearance: appearance, sheet: $bastionSheet)
+                    RetainedWorkspace(active: selectedTab == .ios) {
+                        IOSLogView(ios: ios, logs: ios.logs, appearance: appearance, replay: replay, sDecrypt: sDecrypt)
+                    }
+                    RetainedWorkspace(active: selectedTab == .bastion) {
+                        BastionView(manager: bastion, appearance: appearance, sheet: $bastionSheet)
+                    }
                 }
             }
                 .preferredColorScheme(appearance.theme.scheme)
                 .frame(minWidth: 1040, minHeight: 640)
                 .onAppear {
                     ios.media.library = model.media.library
-                    delegate.model = model; delegate.displayModel = logModel; delegate.iosModel = ios
+                    delegate.archive = archive
+                    model.openArchive = { [weak archive = archive] in archive?.open($0) }
+                    ios.logs.openArchive = model.openArchive
+                    model.media.logSession = { [weak model = model] serial in
+                        guard let model, model.selectedSerial == serial else { return nil }
+                        return model.sessionID
+                    }
+                    ios.media.logSession = { [weak ios = ios] serial in
+                        guard let logs = ios?.logs, logs.selectedSerial == serial else { return nil }
+                        return logs.sessionID
+                    }
+                    delegate.model = model; delegate.displayModel = currentLiveModel; delegate.iosModel = ios
                     delegate.appearance = appearance; delegate.replay = replay; model.begin()
                 }
-                .onChange(of: selectedTab) { _ in delegate.displayModel = logModel; ios.previewActive = showingIOS }
+                .onChange(of: selectedTab) { _ in
+                    if NSApp.keyWindow?.title == "Logcat Mini" { NSApp.keyWindow?.makeFirstResponder(nil) }
+                    delegate.displayModel = currentLiveModel; ios.previewActive = showingIOS
+                }
         }
         .defaultSize(width: 1380, height: 880)
         .commands {
@@ -121,12 +152,16 @@ private enum MainTab {
             CommandGroup(after: .toolbar) {
                 Divider()
                 if let logModel {
-                    Button(logModel.logFullscreen ? "恢复菜单" : "日志全屏", action: logModel.toggleLogFullscreen)
-                        .appShortcut(.listFullscreen)
+                    if !logModel.isFile {
+                        Button(logModel.logFullscreen ? "恢复菜单" : "日志全屏", action: logModel.toggleLogFullscreen)
+                            .appShortcut(.listFullscreen)
+                    }
                     Button(logModel.inspectorFullscreen ? "返回日志列表" : "日志详情全屏") { logModel.inspectorFullscreen.toggle() }
                         .appShortcut(.detailFullscreen).disabled(logModel.selectedLog == nil)
-                    Button((showingIOS ? ios.previewShown : model.mirrorShown) ? "收起手机投屏" : "手机投屏") {
-                        if showingIOS { ios.togglePreview() } else { model.toggleMirror() }
+                    if !logModel.isFile {
+                        Button((showingIOS ? ios.previewShown : model.mirrorShown) ? "收起手机投屏" : "手机投屏") {
+                            if showingIOS { ios.togglePreview() } else { model.toggleMirror() }
+                        }
                     }
                     Menu("显示列") { LogColumnMenuItems(appearance: appearance) }
                 }
@@ -150,10 +185,12 @@ private enum MainTab {
                 }
             }
             CommandGroup(replacing: .newItem) {
+                Button("打开本地日志…") { openWindow(id: "log-file"); archive.choose() }.keyboardShortcut("o")
                 OpenAppWindowButton(title: "应用与跳板机", id: "main") { selectedTab = .bastion }
                 OpenAppWindowButton(title: "模拟接口请求与历史…", id: "request-replay")
+                OpenAppWindowButton(title: "Android 项目验证…", id: "project-check") { selectedTab = .android }
                 OpenAppWindowButton(title: "s 串解密…", id: "s-decryption")
-                if logModel != nil {
+                if logModel?.isFile == false {
                     OpenAppWindowButton(title: "本地项目与构建输出…", id: showingIOS ? "ios-build" : "local-build")
                     Divider()
                     if showingIOS { IOSMediaCaptureCommands(ios: ios, media: ios.media) }
@@ -163,11 +200,11 @@ private enum MainTab {
                 Divider()
                 if let logModel {
                     Button("导出筛选日志…", action: logModel.export).appShortcut(.export)
-                    Button("清空当前视图", action: clearLogs).appShortcut(.clear)
+                    if !logModel.isFile { Button("清空当前视图", action: clearLogs).appShortcut(.clear) }
                 }
             }
             CommandMenu("日志") {
-                if let logModel {
+                if let logModel, !logModel.isFile {
                     Button(logModel.running ? "停止采集" : "开始采集", action: toggleCapture)
                         .appShortcut(.capture)
                     Button(logModel.paused ? "恢复滚动" : "暂停滚动", action: logModel.togglePause)
@@ -199,10 +236,21 @@ private enum MainTab {
             LogMergeRulesView(settings: model.mergeSettings, appearance: appearance)
                 .preferredColorScheme(appearance.theme.scheme).frame(minWidth: 720, minHeight: 560)
         }.defaultSize(width: 820, height: 740)
+        Window("本地日志", id: "log-file") {
+            OfflineLogView(archive: archive, model: archive.logs, appearance: appearance)
+                .preferredColorScheme(appearance.theme.scheme).frame(minWidth: 800, minHeight: 600)
+        }.defaultSize(width: 1140, height: 780)
         Window("截图与录屏", id: "media-history") {
-            MediaHistoryView(library: model.media.library, appearance: appearance)
+            MediaHistoryView(library: model.media.library, appearance: appearance) { record, offset in
+                archive.show(record, offset: offset, session: model.media.library.logSessions[record.id], android: model, ios: ios.logs)
+                openWindow(id: "log-file")
+            }
                 .preferredColorScheme(appearance.theme.scheme).frame(minWidth: 850, minHeight: 580)
         }.defaultSize(width: 1050, height: 750)
+        Window("项目验证", id: "project-check") {
+            ProjectCheckView(model: model, appearance: appearance) { selectedTab = .android }
+                .preferredColorScheme(appearance.theme.scheme).frame(minWidth: 750, minHeight: 500)
+        }.defaultSize(width: 960, height: 735)
         Window("模拟接口请求", id: "request-replay") {
             RequestReplayView(store: replay, appearance: appearance)
                 .preferredColorScheme(appearance.theme.scheme).frame(minWidth: 980, minHeight: 680)
@@ -249,19 +297,34 @@ private enum MainTab {
     }
 }
 
-private struct WorkspaceTabBar: View {
+struct WorkspaceTabBar: View {
     @Binding var selectedTab: MainTab
     @ObservedObject var appearance: AppearanceSettings
+    var title: String
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         let palette = appearance.theme.palette(for: colorScheme)
-        Picker("工作区", selection: $selectedTab) {
-            Text("Android").tag(MainTab.android)
-            Text("iOS · 真机 / 模拟器").tag(MainTab.ios)
-            Text("应用与跳板机").tag(MainTab.bastion)
+        HStack(spacing: 12) {
+            Image(systemName: "terminal").font(.system(size: 17, weight: .medium)).foregroundColor(palette.accent)
+            Text("Logcat Mini").font(.system(size: 15, weight: .semibold))
+            if selectedTab != .bastion {
+                Text("/").foregroundColor(palette.muted)
+                Text(title).lineLimit(1).truncationMode(.middle).help(title)
+            }
+            Spacer(minLength: 10)
+            Picker("工作区", selection: $selectedTab) {
+                Text("Android").tag(MainTab.android)
+                Text("iOS · 真机 / 模拟器").tag(MainTab.ios)
+                Text("应用与跳板机").tag(MainTab.bastion)
+            }
+            .pickerStyle(.segmented).labelsHidden().fixedSize()
+            Menu {
+                ThemeMenuItems(appearance: appearance)
+            } label: { Label(appearance.theme.title, systemImage: "paintpalette") }
+                .menuStyle(.borderlessButton).fixedSize().help("切换主题")
+            if selectedTab == .bastion { OpenAppWindowButton(title: "设置", id: "settings").buttonStyle(.borderless) }
         }
-        .pickerStyle(.segmented).labelsHidden().fixedSize()
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 16).padding(.vertical, 8)
         .foregroundColor(palette.text).tint(palette.accent)

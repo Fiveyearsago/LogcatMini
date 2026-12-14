@@ -18,6 +18,8 @@ import LogcatCore
     private var saveTask: Task<Void, Never>?
     private var screenshotTask: Task<Void, Never>?
     private var timer: Timer?
+    var logSession: ((String) -> UUID?)?
+    private var recordingLog: UUID?
     private var recordedDevice: AndroidDevice?
     private var recordingStarted: Date?
     var busy: Bool { recording || saving || canRetry }
@@ -43,12 +45,12 @@ import LogcatCore
     func screenshot(path: String, device: AndroidDevice) {
         guard !takingScreenshot, let url = chooseDestination(.screenshot, device: device) else { return }
         takingScreenshot = true; error = nil; notice = nil
-        let capturedAt = Date()
+        let capturedAt = Date(), logID = logSession?(device.id)
         screenshotTask = Task {
             defer { takingScreenshot = false }
             do {
                 try await DeviceCapture.screenshot(path: path, serial: device.id, to: url); lastSaved = url
-                library.add(kind: .screenshot, url: url, deviceName: device.name, serial: device.id, createdAt: capturedAt)
+                library.add(kind: .screenshot, url: url, deviceName: device.name, serial: device.id, createdAt: capturedAt, logSession: logID)
                 do {
                     try ScreenshotClipboard.copyFile(url)
                     notice = "截图已保存并复制，可直接粘贴到聊天窗口。"
@@ -72,7 +74,7 @@ import LogcatCore
             recordedDevice = device
             error = nil; elapsed = 0; recording = true; saving = false
             let began = Date()
-            recordingStarted = began
+            recordingStarted = began; recordingLog = logSession?(device.id)
             timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
                 guard let controller = self else { return }
                 Task { @MainActor [weak controller] in controller?.elapsed = Int(Date().timeIntervalSince(began)) }
@@ -86,7 +88,7 @@ import LogcatCore
                 try await session.saveWhenFinished(to: url)
                 if let device = recordedDevice {
                     library.add(kind: .recording, url: url, deviceName: device.name, serial: device.id,
-                                createdAt: recordingStarted ?? Date(), duration: elapsed)
+                                createdAt: recordingStarted ?? Date(), duration: elapsed, logSession: recordingLog)
                 }
                 self.lastSaved = url; self.session = nil; canRetry = false
             } catch { self.error = error.localizedDescription; canRetry = true }

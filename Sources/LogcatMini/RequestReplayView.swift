@@ -7,6 +7,8 @@ struct RequestReplayView: View {
     @ObservedObject var appearance: AppearanceSettings
     @Environment(\.colorScheme) private var colorScheme
     @State private var history = false
+    @State private var baseline: ReplayRecord?
+    @State private var comparison: JSONPair?
     @State private var search = ""
     @State private var tab = "body"
     private var palette: ThemePalette { appearance.theme.palette(for: colorScheme) }
@@ -32,6 +34,7 @@ struct RequestReplayView: View {
                 }
             }.padding(16).frame(minWidth: 680)
         }.background(palette.canvas).foregroundColor(palette.text).tint(palette.accent)
+            .sheet(item: $comparison) { JSONComparisonView(pair: $0) }
             .onChange(of: store.response) { result in if result != nil { tab = "response" } }
     }
     private var requestControls: some View {
@@ -91,6 +94,12 @@ struct RequestReplayView: View {
                 Text("发送历史 \(store.records.count)").tag(true)
             }.pickerStyle(.segmented).labelsHidden()
             TextField("搜索名称或 URL", text: $search)
+            if history, let baseline {
+                HStack {
+                    Text("对比基准 · " + baseline.date.formatted()).font(.caption)
+                    Button("清除") { self.baseline = nil }
+                }
+            }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 6) {
                     if history {
@@ -105,7 +114,21 @@ struct RequestReplayView: View {
                                         Text(record.response?.status.map { "HTTP \($0)" } ?? (record.response == nil ? "进行中" : "未完成"))
                                     }.font(.system(size: 10)).foregroundColor(palette.muted)
                                 }.padding(10).frame(maxWidth: .infinity, alignment: .leading).background(palette.field).cornerRadius(6)
-                            }.buttonStyle(.plain).contextMenu { Button("删除这条发送记录", role: .destructive) { store.deleteRecord(record.id) } }
+                            }.buttonStyle(.plain).contextMenu {
+                                if let response = record.response, !response.truncated {
+                                    Button("设为 JSON 对比基准") { baseline = record }
+                                    if let baseline, let first = baseline.response, baseline.id != record.id {
+                                        Button("与基准响应对比") {
+                                            comparison = JSONPair(first: first.body, second: response.body,
+                                                title: baseline.date.formatted() + " → " + record.date.formatted())
+                                        }
+                                    }
+                                }
+                                Button("删除这条发送记录", role: .destructive) {
+                                    if baseline?.id == record.id { baseline = nil }
+                                    store.deleteRecord(record.id)
+                                }
+                            }
                         }
                     } else {
                         ForEach(store.requests.filter(matches)) { request in

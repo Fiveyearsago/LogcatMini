@@ -14,6 +14,7 @@ struct APKInstallTarget: Equatable {
     @Published private(set) var isInstalling = false
     @Published private(set) var message: String?
     @Published private(set) var failed = false
+    var onInstallMark: ((String, String) -> Void)?
     var onInstalled: ((String) -> Void)?
     var installationAllowed: () -> Bool = { true }
     private let run: Runner
@@ -49,6 +50,7 @@ struct APKInstallTarget: Equatable {
                     throw ADBError.failed(output.isEmpty ? "手机未返回安装成功结果。" : output)
                 }
                 message = "已安装 \(url.lastPathComponent)\n目标：\(target.label)"
+                onInstallMark?(target.serial, url.lastPathComponent)
                 onInstalled?(target.serial)
             } catch {
                 failed = true

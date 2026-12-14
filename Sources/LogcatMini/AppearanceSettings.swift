@@ -30,8 +30,8 @@ enum AppTheme: String, CaseIterable, Identifiable {
             return ThemePalette(id: resolved.rawValue, dark: false, canvas: 0xF7F9FC, panel: 0xEDF1F7, text: 0x223044, muted: 0x56667D, accent: 0x24787D, field: 0xFFFFFF, line: 0xD8E1ED, chip: 0xE7EDF5,
                 logs: LogColors(key: 0x7154A2, string: 0x2E704F, number: 0x9A571B, literal: 0xA14765, url: 0x236D9D, tags: [0x237689, 0x5266A1, 0x7851A0, 0x3D754F, 0x93601F], stripe: 0xF0F4F9, selection: 0xDCEBF3))
         case .nightfall:
-            return ThemePalette(id: resolved.rawValue, dark: true, canvas: 0x182330, panel: 0x202F40, text: 0xDCE5EF, muted: 0xA2B2C7, accent: 0x8BBFE8, field: 0x13202D, line: 0x34495C, chip: 0x293C50,
-                logs: LogColors(key: 0xBCA5DE, string: 0xAACF95, number: 0xE5B47F, literal: 0xD8A0B8, url: 0x8BCBE3, tags: [0x83C7CC, 0xB5A2D8, 0xA5C991, 0x9DBFE8, 0xD8B292], stripe: 0x1C2938, selection: 0x293D50))
+            return ThemePalette(id: resolved.rawValue, dark: true, canvas: 0x182330, panel: 0x202F40, text: 0xDCE5EF, muted: 0xA2B2C7, accent: 0x96C8F1, field: 0x26394C, line: 0x34495C, chip: 0x293C50,
+                logs: LogColors(key: 0xBCA5DE, string: 0xAACF95, number: 0xE5B47F, literal: 0xD8A0B8, url: 0x8BCBE3, tags: [0x83C7CC, 0xB5A2D8, 0xA5C991, 0x9DBFE8, 0xD8B292], stripe: 0x192533, selection: 0x293F54))
         case .light, .system:
             return ThemePalette(id: resolved.rawValue, dark: false, canvas: 0xFAFBFD, panel: 0xEDF1F5, text: 0x202B35, muted: 0x526170, accent: 0x00686C, field: 0xFFFFFF, line: 0xD4DCE4, chip: 0xE9EEF3)
         case .paper:
@@ -120,6 +120,9 @@ final class AppearanceSettings: ObservableObject {
     @Published private(set) var columns = LogColumnVisibility()
     static let defaultFontSize: Double = 14
     static let fontRange: ClosedRange<Double> = 10...26
+    @Published var showTrace: Bool {
+        didSet { defaults.set(showTrace, forKey: "logs.traceColumn") }
+    }
     @Published var theme: AppTheme {
         didSet { defaults.set(theme.rawValue, forKey: "appearance.theme") }
     }
@@ -131,7 +134,8 @@ final class AppearanceSettings: ObservableObject {
     }
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        theme = AppTheme(rawValue: defaults.string(forKey: "appearance.theme") ?? "") ?? .paper
+        showTrace = defaults.object(forKey: "logs.traceColumn") as? Bool ?? true
+        theme = AppTheme(rawValue: defaults.string(forKey: "appearance.theme") ?? "") ?? .nightfall
         let saved = defaults.object(forKey: "appearance.fontSize") as? Double ?? Self.defaultFontSize
         fontSize = saved.isFinite ? min(Self.fontRange.upperBound, max(Self.fontRange.lowerBound, saved)) : Self.defaultFontSize
         formatDetailByDefault = defaults.object(forKey: "logs.formatDetailByDefault") as? Bool ?? true
@@ -161,7 +165,8 @@ struct LogColumnMenuItems: View {
             )).disabled(!appearance.columns.canToggle(column))
         }
         Divider()
-        Button("恢复默认列", action: appearance.resetColumns)
+        Toggle("trace_id", isOn: $appearance.showTrace)
+        Button("恢复默认列") { appearance.resetColumns(); appearance.showTrace = true }
     }
 }
 

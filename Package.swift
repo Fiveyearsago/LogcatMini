@@ -12,7 +12,7 @@ let package = Package(
         .executableTarget(name: "BastionConnector", dependencies: ["WindowsAppCards"]),
         .executableTarget(name: "IOSSimulatorBridge", cSettings: [.unsafeFlags(["-fobjc-arc"])],
                           linkerSettings: [.linkedFramework("AppKit"), .linkedFramework("CoreImage"), .linkedFramework("IOSurface")]),
-        .executableTarget(name: "LogcatMini", dependencies: ["LogcatCore", "WindowsAppCards"], resources: [.copy("Resources/AppMetadata.jar"), .copy("Resources/DeviceInfo.apk"), .copy("Resources/Recording"), .copy("Resources/IOSDeviceInfoHelper")]),
+        .executableTarget(name: "LogcatMini", dependencies: ["LogcatCore", "WindowsAppCards"], resources: [.copy("Resources/AppMetadata.jar"), .copy("Resources/DeviceInfo.apk"), .copy("Resources/Recording"), .copy("Resources/IOSDeviceInfoHelper"), .copy("Resources/IOSPhysicalControl")]),
         .testTarget(name: "LogcatCoreTests", dependencies: ["LogcatCore"], resources: [.copy("Fixtures")]),
         .testTarget(name: "LogcatMiniTests", dependencies: ["LogcatMini", "LogcatCore"])
     ]

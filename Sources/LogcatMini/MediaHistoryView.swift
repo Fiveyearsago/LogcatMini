@@ -5,6 +5,7 @@ import ImageIO
 struct MediaHistoryView: View {
     @ObservedObject var library: MediaLibrary
     @ObservedObject var appearance: AppearanceSettings
+    var showLogs: ((CaptureRecord, Double) -> Void)? = nil
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openWindow) private var openWindow
     @State private var selected: CaptureRecord.ID?
@@ -76,7 +77,7 @@ struct MediaHistoryView: View {
                         }
                     }.listStyle(.sidebar).scrollContentBackground(.hidden).frame(minWidth: 300, idealWidth: 380, maxWidth: 480)
                     if let record = selection {
-                        CapturePreview(record: record, library: library, palette: palette).id(record.id)
+                        CapturePreview(record: record, library: library, palette: palette, showLogs: showLogs).id(record.id)
                             .frame(minWidth: 380, maxWidth: .infinity, maxHeight: .infinity)
                     } else {
                         Text(filtered.isEmpty ? "没有匹配的文件" : "选择文件查看预览")
@@ -137,6 +138,7 @@ private struct CapturePreview: View {
     @ObservedObject var library: MediaLibrary
     let palette: ThemePalette
     @State private var image: NSImage?
+    var showLogs: ((CaptureRecord, Double) -> Void)?
     @State private var player: AVPlayer?
     @State private var loaded = false
     @State private var copyNotice: String?
@@ -166,6 +168,22 @@ private struct CapturePreview: View {
                 else if loaded { Text("无法预览此文件，请尝试打开文件").foregroundColor(palette.muted) }
                 else { ProgressView() }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            if let showLogs {
+                HStack {
+                    Button(record.kind == .recording ? "查看当前画面附近日志" : "查看附近日志") {
+                        player?.pause()
+                        let offset = player?.currentTime().seconds ?? 0
+                        showLogs(record, offset.isFinite ? offset : 0)
+                    }.disabled(library.logSessions[record.id] == nil)
+                    if record.kind == .recording, library.logSessions[record.id] != nil {
+                        Menu("定位") {
+                            Button("录屏开始") { showLogs(record, 0) }
+                            if let duration = record.duration { Button("录屏结束") { showLogs(record, Double(duration)) } }
+                        }.fixedSize()
+                    }
+                    Text(library.logSessions[record.id] == nil ? "没有本次运行的关联会话" : "按 Mac 接收时间估算").font(.caption).foregroundStyle(.secondary)
+                }
+            }
             Text(record.filename).font(.system(size: 12, weight: .semibold)).textSelection(.enabled)
             Text(record.createdAt.formatted(date: .abbreviated, time: .standard) + " · " + record.deviceName + (record.duration.map { " · \($0) 秒" } ?? ""))
                 .font(.caption).foregroundColor(palette.muted)

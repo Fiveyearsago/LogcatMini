@@ -4,14 +4,26 @@ import LogcatCore
 
 @MainActor final class LogFindState: ObservableObject {
     @Published var shown = false
-    @Published var query = ""
+    @Published var query = "" {
+        didSet { if query != oldValue { cancelLogSearch() } }
+    }
     @Published private(set) var matches: [String] = []
     @Published private(set) var position = 0
     @Published private(set) var navigation = 0
     @Published private(set) var focusRequest = 0
+    @Published private(set) var searching = false
     private var matchedQuery = ""
-    var current: String? { matches.indices.contains(position) ? matches[position] : nil }
-    var countLabel: String { query.isEmpty ? "" : (matches.isEmpty ? "无匹配" : "\(position + 1) / \(matches.count)") }
+    private var searchTask: Task<Void, Never>?
+    private var searchWorker: Task<[String]?, Never>?
+    private var searchGeneration = UUID()
+    private var searchingQuery = ""
+    private var pendingFirstID: UInt64?
+    private var pendingMatches: [String] = []
+    var current: String? { matchedQuery == query && matches.indices.contains(position) ? matches[position] : nil }
+    var countLabel: String {
+        query.isEmpty ? "" : (searching || matchedQuery != query ? "查找中…" : (matches.isEmpty ? "无匹配" : "\(position + 1) / \(matches.count)"))
+    }
+    deinit { searchTask?.cancel(); searchWorker?.cancel() }
     func open() { shown = true; focusRequest += 1 }
     func close() { shown = false; query = ""; replaceMatches([]) }
     func replaceMatches(_ values: [String]) {
@@ -22,18 +34,60 @@ import LogcatCore
         if newQuery || old != current { navigation += 1 }
     }
     func move(_ delta: Int) {
-        guard !matches.isEmpty else { return }
+        guard matchedQuery == query, !matches.isEmpty else { return }
         position = (position + delta + matches.count) % matches.count; navigation += 1
+    }
+    func cancelLogSearch() {
+        searchGeneration = UUID(); searchTask?.cancel(); searchTask = nil
+        searchWorker?.cancel(); searchWorker = nil; searching = false
+        pendingFirstID = nil; pendingMatches = []
+    }
+    func rebuildLogMatches(in entries: [LogEntry]) {
+        cancelLogSearch()
+        let term = query
+        guard !term.isEmpty else { replaceMatches([]); return }
+        // Small updates stay immediate; a large history never blocks the event loop.
+        guard entries.count > 2_000 else {
+            replaceMatches(LogSearch.matchingLogIDs(in: entries, query: term) ?? []); return
+        }
+        let generation = searchGeneration
+        searchingQuery = term; searching = true
+        let worker = Task.detached(priority: .userInitiated) {
+            LogSearch.matchingLogIDs(in: entries, query: term, shouldCancel: { Task.isCancelled })
+        }
+        searchWorker = worker
+        searchTask = Task { [weak self] in
+            guard var values = await worker.value, let self, !Task.isCancelled,
+                  self.searchGeneration == generation, self.query == term else { return }
+            if let firstID = self.pendingFirstID {
+                Self.removeSuffix(from: firstID, in: &values)
+                values.append(contentsOf: self.pendingMatches)
+            }
+            self.pendingFirstID = nil; self.pendingMatches = []
+            self.searchTask = nil; self.searchWorker = nil; self.searching = false
+            self.replaceMatches(values)
+        }
+    }
+    private static func removeSuffix(from firstID: UInt64, in values: inout [String]) {
+        var keep = values.count
+        while keep > 0 && (UInt64(values[keep - 1]) ?? 0) >= firstID { keep -= 1 }
+        values.removeLast(values.count - keep)
     }
     /// Capture changes only the tail; keep the current search hit without rescanning old logs.
     func replaceLogSuffix(from firstID: UInt64, entries: [LogEntry]) {
         guard !query.isEmpty else { return }
+        if searching && searchingQuery == query {
+            pendingFirstID = min(pendingFirstID ?? firstID, firstID)
+            Self.removeSuffix(from: firstID, in: &pendingMatches)
+            pendingMatches.append(contentsOf: LogSearch.matchingLogIDs(in: entries, query: query) ?? [])
+            return
+        }
         // A query edit is rebuilt by the model's debounce before incremental updates resume.
         guard matchedQuery == query else { return }
         let old = current
         var keep = matches.count
         while keep > 0 && (UInt64(matches[keep - 1]) ?? 0) >= firstID { keep -= 1 }
-        let suffix = entries.filter { $0.fullText.range(of: query, options: .caseInsensitive) != nil }.map { String($0.id) }
+        let suffix = LogSearch.matchingLogIDs(in: entries, query: query) ?? []
         guard keep != matches.count || !suffix.isEmpty else { return }
         matches.removeLast(matches.count - keep); matches.append(contentsOf: suffix)
         if position >= keep { position = old.flatMap { matches.firstIndex(of: $0) } ?? 0 }

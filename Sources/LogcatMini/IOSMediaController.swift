@@ -55,6 +55,8 @@ final class IOSScreenRecording: @unchecked Sendable {
     private var task: Task<Void, Never>?
     private var screenshotTask: Task<Void, Never>?
     private var timer: Timer?
+    var logSession: ((String) -> UUID?)?
+    private var recordingLog: UUID?
     private var target: IOSDevice?
     private var started = Date()
     var busy: Bool { recording || saving || canRetry }
@@ -66,6 +68,7 @@ final class IOSScreenRecording: @unchecked Sendable {
             let destination = copyOnly ? nil : try library.destination(for: .screenshot, serial: device.id)
             if !copyOnly && destination == nil { return }
             let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("logcat-mini-ios-shot-\(UUID().uuidString).png")
+            let capturedAt = Date(), logID = logSession?(device.id)
             takingScreenshot = true; error = nil; notice = nil
             screenshotTask = Task {
                 defer { takingScreenshot = false; try? FileManager.default.removeItem(at: temporary) }
@@ -74,7 +77,7 @@ final class IOSScreenRecording: @unchecked Sendable {
                     if let destination {
                         try FileManager.default.copyItem(at: temporary, to: destination)
                         lastSaved = destination
-                        library.add(kind: .screenshot, url: destination, deviceName: device.title, serial: device.id, createdAt: Date())
+                        library.add(kind: .screenshot, url: destination, deviceName: device.title, serial: device.id, createdAt: capturedAt, logSession: logID)
                     }
                     try ScreenshotClipboard.copyFile(temporary)
                     notice = copyOnly ? "截图已复制。" : "截图已保存并复制。"
@@ -87,7 +90,7 @@ final class IOSScreenRecording: @unchecked Sendable {
         do {
             guard let destination = try library.destination(for: .recording, serial: device.id) else { return }
             let session = try IOSScreenRecording(device: device)
-            self.session = session; target = device; recordingDevice = device.title
+            self.session = session; target = device; recordingDevice = device.title; recordingLog = logSession?(device.id)
             recording = true; saving = false; error = nil; notice = nil; elapsed = 0; started = Date()
             timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
                 Task { @MainActor [weak self] in
@@ -111,7 +114,7 @@ final class IOSScreenRecording: @unchecked Sendable {
         }
         do { try FileManager.default.copyItem(at: session.file, to: destination) }
         catch { throw LocalBuildError.message("录屏保存失败，可重试。临时文件：\(session.file.path)\n\(error.localizedDescription)") }
-        library.add(kind: .recording, url: destination, deviceName: device.title, serial: device.id, createdAt: started, duration: Int(duration.seconds))
+        library.add(kind: .recording, url: destination, deviceName: device.title, serial: device.id, createdAt: started, duration: Int(duration.seconds), logSession: recordingLog)
         lastSaved = destination; canRetry = false; self.session = nil
         try? FileManager.default.removeItem(at: session.file)
         notice = "录屏已保存。"
@@ -149,7 +152,8 @@ final class IOSScreenRecording: @unchecked Sendable {
     @Published private(set) var liveFrames = false
     @Published private(set) var controlError: String?
     @Published private(set) var hostAppName = "模拟器窗口"
-    private var simulator: IOSSimulatorSession?
+    @Published private(set) var preparingControl = false
+    private var session: IOSControlSession?
     private var lastFrame = Date.distantPast
     private var task: Task<Void, Never>?
     private var generation = UUID()
@@ -165,36 +169,31 @@ final class IOSScreenRecording: @unchecked Sendable {
                         let developer = try await Self.developerDirectory()
                         guard !Task.isCancelled, generation == id else { return }
                         hostAppName = Self.hostApp(developer: developer)?.deletingPathExtension().lastPathComponent == "DeviceHub" ? "Device Hub" : "Simulator"
-                        let session = try IOSSimulatorSession(developer: developer.path, udid: device.udid)
-                        session.receive = { [weak self] event in
-                            Task { @MainActor [weak self] in
-                                guard let self, generation == id else { return }
-                                switch event["event"] as? String {
-                                case "ready": controllable = true; controlError = nil
-                                case "frame":
-                                    if let encoded = (event["png"] ?? event["jpeg"]) as? String, let data = Data(base64Encoded: encoded), let next = NSImage(data: data) {
-                                        image = next; loading = false; liveFrames = true; lastFrame = Date()
-                                    }
-                                case "error", "closed":
-                                    controllable = false; liveFrames = false
-                                    if controlError == nil { controlError = event["message"] as? String }
-                                    simulator?.stop(); simulator = nil
-                                default: break
-                                }
-                            }
-                        }
-                        simulator = session; try session.start()
+                        try attach(IOSControlSession(developer: developer.path, udid: device.udid))
                     } catch { controlError = error.localizedDescription }
                 }
                 while !Task.isCancelled {
-                    if liveFrames, Date().timeIntervalSince(lastFrame) > 3 { liveFrames = false }
+                    if liveFrames, Date().timeIntervalSince(lastFrame) > 3 {
+                        liveFrames = false
+                        if device.kind == .usb {
+                            releaseInput()
+                            controllable = false
+                            preparingControl = session != nil
+                        }
+                    }
                     if liveFrames && image != nil {
                         try await Task.sleep(nanoseconds: 250_000_000); continue
                     }
                     try? FileManager.default.removeItem(at: file)
-                    try await IOSDeviceService.screenshot(device, to: file)
-                    guard !Task.isCancelled, generation == id else { return }
-                    if !liveFrames { image = NSImage(contentsOf: file) }; loading = false
+                    do {
+                        try await IOSDeviceService.screenshot(device, to: file)
+                        guard !Task.isCancelled, generation == id else { return }
+                        if !liveFrames { image = NSImage(contentsOf: file); error = nil }
+                    } catch {
+                        guard !Task.isCancelled, generation == id else { return }
+                        if !liveFrames { image = nil; self.error = error.localizedDescription }
+                    }
+                    loading = false
                     try await Task.sleep(nanoseconds: 1_000_000_000)
                 }
             } catch {
@@ -203,25 +202,72 @@ final class IOSScreenRecording: @unchecked Sendable {
             }
         }
     }
+    private func attach(_ connection: IOSControlSession) throws {
+        let id = generation
+        connection.receive = { [weak self, weak connection] event in
+            DispatchQueue.main.async { [weak self, weak connection] in
+                guard let self, let connection, generation == id, session === connection else { return }
+                switch event["event"] as? String {
+                case "ready":
+                    if target?.kind == .simulator { controllable = true }
+                    controlError = nil
+                case "frame":
+                    if let encoded = (event["png"] ?? event["jpeg"]) as? String,
+                       let data = Data(base64Encoded: encoded), let next = NSImage(data: data) {
+                        image = next; loading = false; liveFrames = true; lastFrame = Date(); error = nil
+                        if target?.kind == .usb && preparingControl { preparingControl = false; controllable = true }
+                    }
+                case "inputError": controlError = event["message"] as? String
+                case "error", "closed":
+                    controlError = event["message"] as? String ?? "设备控制已断开。"
+                    stopControl()
+                default: break
+                }
+            }
+        }
+        session = connection
+        do { try connection.start() }
+        catch { session = nil; throw error }
+    }
+    func enablePhoneControl(team: String) {
+        guard let target, target.kind == .usb, session == nil else { return }
+        let team = team.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard team.range(of: "^[A-Z0-9]{10}$", options: .regularExpression) != nil else {
+            controlError = "请选择签名团队，或输入 10 位 Apple Team ID。"; return
+        }
+        do {
+            controlError = nil; preparingControl = true
+            try attach(IOSControlSession(device: target, team: team))
+        } catch { preparingControl = false; controlError = error.localizedDescription }
+    }
+    func stopControl() {
+        session?.stop(); session = nil; preparingControl = false; controllable = false; liveFrames = false
+    }
     func touch(phase: Int, at point: CGPoint) {
         guard controllable else { return }
-        simulator?.send(["type": "touch", "phase": phase, "x": point.x, "y": point.y])
+        if target?.kind == .usb && phase == 1 { return } // XCTest completes a gesture from its endpoints on mouse-up.
+        var event: [String: Any] = ["type": "touch", "phase": phase, "x": point.x, "y": point.y]
+        if phase == 0, let size = image?.size, size.height > 0 { event["aspect"] = size.width / size.height }
+        session?.send(event)
     }
     func key(_ usage: Int, modifiers: [Int] = []) {
         guard controllable else { return }
-        for code in modifiers { simulator?.send(["type": "key", "usage": code, "down": true]) }
-        simulator?.send(["type": "key", "usage": usage, "down": true]); simulator?.send(["type": "key", "usage": usage, "down": false])
-        for code in modifiers.reversed() { simulator?.send(["type": "key", "usage": code, "down": false]) }
+        if target?.kind == .usb {
+            session?.send(["type": "shortcut", "usage": usage, "modifiers": modifiers]); return
+        }
+        for code in modifiers { session?.send(["type": "key", "usage": code, "down": true]) }
+        session?.send(["type": "key", "usage": usage, "down": true]); session?.send(["type": "key", "usage": usage, "down": false])
+        for code in modifiers.reversed() { session?.send(["type": "key", "usage": code, "down": false]) }
     }
     @discardableResult func sendText(_ text: String) -> Bool {
         guard controllable, !text.isEmpty else { return false }
         guard text.utf16.count <= 4096 else { controlError = "一次最多发送 4096 个字符，请分段输入。"; return false }
-        controlError = nil; simulator?.send(["type": "text", "text": text]); return true
+        controlError = nil; session?.send(["type": "text", "text": text]); return true
     }
-    func releaseInput() { simulator?.send(["type": "release"]) }
+    func releaseInput() { session?.send(["type": "release"]) }
     func stop() {
-        generation = UUID(); task?.cancel(); task = nil; simulator?.stop(); simulator = nil
-        image = nil; target = nil; error = nil; loading = false; controllable = false; liveFrames = false; controlError = nil
+        generation = UUID(); task?.cancel(); task = nil; stopControl()
+        image = nil; target = nil; error = nil; loading = false; controlError = nil
     }
     static func developerDirectory() async throws -> URL {
         let path = try await IOSDeviceService.xcrun(["--find", "simctl"]).trimmingCharacters(in: .whitespacesAndNewlines)
