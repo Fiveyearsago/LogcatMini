@@ -7,6 +7,8 @@ struct ProjectCheckView: View {
     let activateAndroid: () -> Void
     @State private var buildSession = UUID()
     @State private var choosingApp = false
+    @State private var automation = false
+    @StateObject private var qa = QAWorkspace()
     @Environment(\.colorScheme) private var scheme
     @Environment(\.openWindow) private var openWindow
 
@@ -20,6 +22,11 @@ struct ProjectCheckView: View {
         let palette = appearance.theme.palette(for: scheme)
         VStack(spacing: 0) {
             HStack(spacing: 12) {
+                Picker("验证方式", selection: $automation) {
+                    Text("手机调试").tag(false)
+                    Text("自动回归").tag(true)
+                }.labelsHidden().pickerStyle(.segmented).fixedSize()
+                Divider().frame(height: 16)
                 Menu {
                     ForEach(model.devices) { device in
                         Button("\(device.name) · \(device.id)") { Task { await model.selectDevice(device.id) } }
@@ -47,7 +54,10 @@ struct ProjectCheckView: View {
                     .disabled(model.device?.ready != true || model.loadingApps)
             }.padding(14).background(palette.panel)
             Divider()
-            if let target {
+            if automation {
+                QAWorkspaceView(qa: qa, palette: palette, target: target,
+                                build: model.builds.project(for: qa.product?.package ?? ""))
+            } else if let target {
                 CheckWorkspace(bridge: ProjectBridge(target: target), palette: palette, model: model) { code in
                     guard self.target == target else { return }
                     activateAndroid()
@@ -58,7 +68,8 @@ struct ProjectCheckView: View {
                 VStack(spacing: 12) {
                     Image(systemName: "checklist").font(.largeTitle).foregroundColor(palette.accent)
                     Text(model.loadingApps ? "正在读取应用列表…" : "请在上方选择手机和已安装的 Android 应用")
-                    Text("项目验证仅适用于已接入的 Debug 包。").foregroundColor(palette.muted)
+                    Text("手机调试需要已接入的 Debug 包。").foregroundColor(palette.muted)
+                    Button("无需手机，运行本地回归或查看报告") { automation = true }.buttonStyle(.link)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }.foregroundColor(palette.text).background(palette.canvas).tint(palette.accent)
