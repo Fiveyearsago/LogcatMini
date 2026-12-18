@@ -15,6 +15,8 @@ namespace LogcatMini.Desktop;
 
 public sealed partial class MainWindow
 {
+    readonly Dictionary<string,(string Serial,string Package,string User)> mediaSessions=[];
+    (string Serial,string Package,string User) recordingKey;
     readonly MediaLibrary media=MediaLibrary.Load();
     readonly Button screenshotCopyButton=new(),screenshotButton=new(),recordButton=new(),cancelRetryButton=new();
     readonly TextBlock recordingDevice=new(){MaxWidth=190,TextTrimming=TextTrimming.CharacterEllipsis,VerticalAlignment=VerticalAlignment.Center};
@@ -29,12 +31,13 @@ public sealed partial class MainWindow
     {
         Setup(screenshotCopyButton,"截图并复制",()=>screenshotTask=TakeScreenshot(true));Setup(screenshotButton,"截图",()=>screenshotTask=TakeScreenshot());Setup(recordButton,"录屏",()=>_=ToggleRecording());Setup(cancelRetryButton,"取消重试",()=>{if(recorder is {} session&&recordingTask?.IsCompleted==true){session.LeaveTemporaryFile();recorder=null;SetStatus("临时录屏已保留："+session.TemporaryMovie);UpdateMediaLabels();}});
         mediaTimer.Tick+=(_,_)=>UpdateMediaLabels();mediaTimer.Start();
-        return Wrap(screenshotButton,screenshotCopyButton,recordButton,cancelRetryButton,recordingDevice,IconButton("history","媒体历史",OpenMediaHistory,shortcut:"Ctrl+Shift+H"));
+        Setup(mirrorButton,"手机投屏",ToggleMirror);
+        return Wrap(mirrorButton,screenshotButton,screenshotCopyButton,recordButton,cancelRetryButton,recordingDevice,IconButton("history","媒体历史",OpenMediaHistory,"Ctrl+Shift+H"),toolsButton);
     }
     void UpdateMediaLabels()
     {
         Symbol.Set(screenshotButton,"camera",takingScreenshot?"截图中…":"截图",shortcut:"Ctrl+Alt+S");screenshotButton.IsEnabled=!takingScreenshot&&adb is not null&&devices.SelectedItem is AndroidDevice{Ready:true};
-        Symbol.Set(screenshotCopyButton,"copy","截图并复制",shortcut:"Ctrl+Shift+C");screenshotCopyButton.IsEnabled=screenshotButton.IsEnabled;
+        Symbol.Set(screenshotCopyButton,"copy","仅复制",shortcut:"Ctrl+Shift+C");screenshotCopyButton.IsEnabled=screenshotButton.IsEnabled;
         bool active=recorder is not null;cancelRetryButton.IsVisible=active&&recordingTask?.IsCompleted==true&&!savingRecording;
         var elapsed=active?DateTime.Now-recorder!.StartedAt:TimeSpan.Zero;
         Symbol.Set(recordButton,active?"stop":"record",savingRecording?"保存录屏…":active?(recordingTask?.IsCompleted==true?"重试保存录屏":$"停止录屏 {elapsed:mm\\:ss}"):"录屏",shortcut:"Ctrl+Shift+R");
@@ -52,12 +55,16 @@ public sealed partial class MainWindow
     async Task TakeScreenshot(bool copy=false)
     {
         if(takingScreenshot||adb is null||devices.SelectedItem is not AndroidDevice{Ready:true} device)return;
-        var client=adb;takingScreenshot=true;UpdateMediaLabels();
+        var client=adb;var sourceKey=SessionKey;takingScreenshot=true;UpdateMediaLabels();
         try
         {
             if(copy){if(Clipboard is null)throw new IOException("剪贴板不可用");await ScreenshotClipboard.Copy(Clipboard,await DeviceCapture.ScreenshotData(client,device.Serial));SetStatus("截图已复制，可直接粘贴到聊天窗口");return;}
             if(await ChooseDirectory("screenshot") is null)return;var destination=media.Destination("screenshot",device);var created=DateTime.Now;
-            await DeviceCapture.Screenshot(client,device.Serial,destination);media.Add(new(destination,"screenshot",device.Name,device.Serial,created));SetStatus("截图已保存："+destination);
+            var data=await DeviceCapture.ScreenshotData(client,device.Serial);
+            await DeviceCapture.SaveScreenshot(data,destination);
+            media.Add(new(destination,"screenshot",device.Name,device.Serial,created));mediaSessions[destination]=sourceKey;
+            try{if(Clipboard==null)throw new IOException("剪贴板不可用");await ScreenshotClipboard.Copy(Clipboard,data);SetStatus("截图已保存并复制 · "+destination);}
+            catch(Exception error){SetStatus("截图已保存，复制失败 · "+error.Message);}
         }
         catch(Exception e){SetStatus("截图失败："+e.Message);}
         finally{takingScreenshot=false;UpdateMediaLabels();}
@@ -83,7 +90,7 @@ public sealed partial class MainWindow
         {
             var runtime=ScreenRecording.Locate(prefs.RecorderPath);
             if(runtime is null){SetStatus("请在设置中选择 scrcpy 录屏组件");OpenSettings();return;}
-            if(await ChooseDirectory("recording") is null)return;
+            var targetKey=SessionKey;if(await ChooseDirectory("recording") is null)return;recordingKey=targetKey;
             recordingDestination=media.Destination("recording",device);recordedDevice=device;recorder=new(adb.Path,device.Serial,runtime);UpdateMediaLabels();
             recordingTask=FinishRecording(recorder);
         }
@@ -96,6 +103,7 @@ public sealed partial class MainWindow
             await session.SaveWhenFinished(recordingDestination!);
             recorder=null;
             media.Add(new(recordingDestination!,"recording",recordedDevice!.Name,session.Serial,session.StartedAt,(DateTime.Now-session.StartedAt).TotalSeconds));
+            mediaSessions[recordingDestination!]=recordingKey;
             SetStatus("录屏已保存："+recordingDestination);
         }
         catch(Exception e){SetStatus(e.Message);}
@@ -104,6 +112,7 @@ public sealed partial class MainWindow
     async void OnClosing(object? sender,WindowClosingEventArgs e)
     {
         if(closing)return;
+        if(installing){e.Cancel=true;SetStatus("正在安装，请等待安装完成后退出。");return;}
         if(takingScreenshot||recorder is not null&&recordingTask?.IsCompleted!=true)
         {
             e.Cancel=true;if(closeInProgress)return;closeInProgress=true;
@@ -116,7 +125,7 @@ public sealed partial class MainWindow
             }
             closeInProgress=false;Close();return;
         }
-        closing=true;RememberFilter();SaveDimensions();capture?.Cancel();deviceLoad?.Cancel();flush.Stop();devicePoll.Stop();mediaTimer.Stop();settingsWindow?.Close();historyWindow?.Close();foreach(var bitmap in icons.Values)bitmap.Dispose();
+        closing=true;lifetime.Cancel();StopMirror();RememberFilter();SaveDimensions();capture?.Cancel();deviceLoad?.Cancel();flush.Stop();devicePoll.Stop();mediaTimer.Stop();settingsWindow?.Close();historyWindow?.Close();foreach(var bitmap in icons.Values)bitmap.Dispose();
     }
     Window Auxiliary(string title,double width,double height)=>new(){Title=title,Width=width,Height=height,MinWidth=500,MinHeight=380,Background=colors.Canvas,Foreground=colors.Text,RequestedThemeVariant=RequestedThemeVariant,WindowStartupLocation=WindowStartupLocation.CenterOwner,Icon=Icon};
     async Task ChooseRecorder(Window owner)
@@ -132,7 +141,7 @@ public sealed partial class MainWindow
         void Heading(string title)=>content.Children.Add(new TextBlock{Text=title,FontSize=18,FontWeight=FontWeight.SemiBold});
         Heading("外观");content.Children.Add(Horizontal(new TextBlock{Text="主题",VerticalAlignment=VerticalAlignment.Center},theme));
         content.Children.Add(Horizontal(new TextBlock{Text="日志字号",VerticalAlignment=VerticalAlignment.Center},IconButton("minus","",()=>ChangeFont(-1)),fontLabel,IconButton("plus","",()=>ChangeFont(1)),Button("恢复默认",()=>ChangeFont(0))));
-        content.Children.Add(Horizontal(ColumnMenu(),Button("恢复默认显示列",()=>{prefs.Columns=["level","time","tag","pid","message"];Save();ApplyStyleToLogs();})));Heading("设备与应用");content.Children.Add(systemApps);
+        content.Children.Add(Horizontal(ColumnMenu(),Button("恢复默认显示列",()=>{prefs.Columns=["level","time","tag","pid","message"];Save();ApplyStyleToLogs();})));Heading("日志合并");content.Children.Add(Button("管理日志合并规则…",RuleEditor));Heading("设备与应用");content.Children.Add(systemApps);
         var adbLabel=new TextBlock{Text=adb?.Path??"尚未配置 ADB",TextWrapping=TextWrapping.Wrap};content.Children.Add(adbLabel);
         content.Children.Add(Button("更换 ADB…",async()=>{try{await ChooseAdb();adbLabel.Text=adb?.Path??"尚未配置 ADB";}catch(Exception e){SetStatus(e.Message);}}));
         Heading("截图与录屏保存位置");
@@ -172,7 +181,18 @@ public sealed partial class MainWindow
             if(item.Kind=="screenshot"&&item.Exists)try{using var stream=File.OpenRead(item.Path);previewBitmap=new Bitmap(stream);preview.Source=previewBitmap;}catch(Exception e){fileLabel.Text+="\n预览失败："+e.Message;}
         };
         void OpenSelected(bool folder){if(list.SelectedItem is not MediaItem item)return;try{OpenFile(folder?Path.GetDirectoryName(item.Path)!:item.Path);}catch(Exception e){fileLabel.Text=e.Message;}}
-        At(layout,Wrap(copyButton,IconButton("play","打开 / 播放",()=>OpenSelected(false)),IconButton("folder","打开文件夹",()=>OpenSelected(true)),IconButton("refresh","刷新",Reload)),2);
+        void Nearby(int mode)
+        {
+            if(list.SelectedItem is not MediaItem item||!mediaSessions.TryGetValue(item.Path,out var key)){fileLabel.Text="仅可查看本次运行内关联的媒体。";return;}
+            var source=key==SessionKey?buffer:sessions.GetValueOrDefault(key);
+            double seconds=mode==1?item.Duration??0:mode==2&&OperatingSystem.IsWindows()&&video is WindowsVideoPreview player?player.Position:0;
+            var moment=item.CreatedAt.ToUniversalTime().AddSeconds(seconds);
+            var rows=source?.Entries.Where(r=>r.ReceivedAt!=default&&Math.Abs((r.ReceivedAt-moment).TotalSeconds)<=10).ToList();
+            if(rows==null||rows.Count==0){fileLabel.Text="当时的会话已释放，或前后 10 秒内未采集到日志。";return;}
+            var snapshot=new LogBuffer();snapshot.Append(rows);
+            new MainWindow(["--offline"],snapshot,SessionLabel(key)+" · "+moment.ToLocalTime().ToString("HH:mm:ss")+" ±10 秒").Show(this);
+        }
+        At(layout,Wrap(copyButton,Button("截图 / 起点日志",()=>Nearby(0)),Button("播放位置日志",()=>Nearby(2)),Button("结束日志",()=>Nearby(1)),IconButton("play","打开 / 播放",()=>OpenSelected(false)),IconButton("folder","打开文件夹",()=>OpenSelected(true)),IconButton("refresh","刷新",Reload)),2);
         list.DoubleTapped+=(_,_)=>OpenSelected(false);Reload();window.Content=layout;window.Closed+=(_,_)=>{video?.Dispose();previewBitmap?.Dispose();historyWindow=null;};window.Show(this);
     }
 }

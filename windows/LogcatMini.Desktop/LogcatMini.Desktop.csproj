@@ -2,7 +2,7 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType><TargetFramework>net10.0</TargetFramework><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings>
     <RuntimeIdentifiers>win-x64</RuntimeIdentifiers><RuntimeFrameworkVersion>10.0.12</RuntimeFrameworkVersion>
-    <AssemblyName>LogcatMini</AssemblyName><Version>0.2.0</Version><Product>Logcat Mini</Product><Description>Android log viewer for Windows</Description>
+    <AssemblyName>LogcatMini</AssemblyName><Version>0.3.0</Version><Product>Logcat Mini</Product><Description>Android log viewer for Windows</Description>
     <ApplicationIcon>Assets/AppIcon.ico</ApplicationIcon>
     <BuiltInComInteropSupport>true</BuiltInComInteropSupport><PublishTrimmed>false</PublishTrimmed><RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
   </PropertyGroup>
@@ -10,5 +10,7 @@
   <ItemGroup><PackageReference Include="Avalonia.Desktop" Version="12.1.4" /><PackageReference Include="Avalonia.Themes.Fluent" Version="12.1.4" /></ItemGroup>
   <ItemGroup><Content Include="Assets/AppIcon.ico" Link="AppIcon.ico" CopyToOutputDirectory="PreserveNewest" /></ItemGroup>
   <ItemGroup><Content Include="../../Sources/LogcatMini/Resources/AppMetadata.jar" Link="AppMetadata.jar" CopyToOutputDirectory="PreserveNewest" /></ItemGroup>
-  <ItemGroup><Content Include="Recording/**" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" /></ItemGroup>
+  <ItemGroup><Content Include="../../Sources/LogcatMini/Resources/DeviceInfo.apk" Link="DeviceInfo.apk" CopyToOutputDirectory="PreserveNewest" /></ItemGroup>
+  <ItemGroup><AssemblyMetadata Include="BuildTimeUtc" Value="$([System.DateTime]::UtcNow.ToString('yyyy-MM-dd HH:mm:ss'))" /></ItemGroup>
+  <ItemGroup><Content Include="Recording/scrcpy.exe;Recording/scrcpy-server;Recording/avutil-61.dll;Recording/avcodec-63.dll;Recording/avformat-63.dll;Recording/swresample-7.dll;Recording/libusb-1.0.dll;Recording/SDL3.dll;Recording/LICENSE*.txt;Recording/NOTICE.txt;Recording/SOURCE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" /></ItemGroup>
 </Project>

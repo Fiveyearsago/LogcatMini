@@ -3,6 +3,10 @@ set -euo pipefail
 PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$PROJECT_DIR"
 
+if [[ "${1:-}" == "--windows" ]]; then
+    exec bash scripts/package-windows.sh
+fi
+
 # Build the normal app shell, then replace its executables with universal binaries.
 bash scripts/build-app.sh
 swift build -c release --arch arm64 --arch x86_64 --scratch-path .build/distribution

@@ -26,6 +26,7 @@ public sealed class WindowsVideoPreview : Grid, IDisposable
         seek.ValueChanged+=(_,_)=>{if(!updating)host.Seek(seek.Value);};
         timer.Tick+=(_,_)=>{updating=true;try{double duration=host.Duration;seek.Maximum=Math.Max(1,duration);seek.Value=host.Position;time.Text=$"{TimeSpan.FromSeconds(seek.Value):mm\\:ss} / {TimeSpan.FromSeconds(duration):mm\\:ss}";if(host.Player is {} p){p.GetState(out int state);toggle.Content=state==2?"暂停":"播放";p.UpdateVideo();}}finally{updating=false;}};timer.Start();
     }
+    public double Position=>host.Position;
     public void Dispose(){timer.Stop();host.Release();}
 
     sealed class VideoHost(string path,Action<string> error) : NativeControlHost

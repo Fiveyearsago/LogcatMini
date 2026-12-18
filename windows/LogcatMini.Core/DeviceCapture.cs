@@ -10,6 +10,11 @@ public static class DeviceCapture
     public static async Task Screenshot(AdbClient adb,string serial,string destination,CancellationToken token=default)
     {
         var data=await ScreenshotData(adb,serial,token);
+        await SaveScreenshot(data,destination,token);
+    }
+    public static async Task SaveScreenshot(byte[] data,string destination,CancellationToken token=default)
+    {
+        ValidatePNG(data);
         string temp=destination+"."+Guid.NewGuid().ToString("N")+".tmp";
         try{await File.WriteAllBytesAsync(temp,data,token);File.Move(temp,destination,false);}finally{if(File.Exists(temp))File.Delete(temp);}
     }

@@ -10,7 +10,6 @@ public sealed partial class MainWindow
 {
     readonly ComboBox filterHistory=new(){PlaceholderText="历史 / 收藏",Width=130,MaxDropDownHeight=420,HorizontalAlignment=HorizontalAlignment.Stretch};
     readonly Button filterFavorite=new();
-    readonly List<Button> levelButtons=[];
     bool updatingHistory,restoringFilter;
     SavedLogFilter? lastRememberedFilter;
     SavedLogFilter CurrentFilter=>new SavedLogFilter(filterQuery.Text??"",tagQuery.Text??"",regex.IsChecked==true,(Level)Math.Max(0,level.SelectedIndex)).Normalized();
@@ -36,12 +35,11 @@ public sealed partial class MainWindow
         foreach(var control in new Control[]{filterQuery,tagQuery,regex,level})control.LostFocus+=(_,_)=>Dispatcher.UIThread.Post(()=>{
             if(!filterQuery.IsKeyboardFocusWithin&&!tagQuery.IsKeyboardFocusWithin&&!regex.IsKeyboardFocusWithin&&!level.IsKeyboardFocusWithin)RememberFilter();
         });
-        var panel=new StackPanel{Spacing=10};
+        var panel=new StackPanel{Spacing=5};
         var top=new Grid{ColumnDefinitions=new ColumnDefinitions("*,Auto")};
-        // The level selector stays in the same filter group in normal and fullscreen layouts.
-        var levels=Horizontal();
-        foreach(var title in new[]{"全部","Debug+","Info+","Warn+","Error+","Fatal+"}){int index=levelButtons.Count;var button=Button(title,()=>level.SelectedIndex=index);button.Padding=new Thickness(9,5);levelButtons.Add(button);levels.Children.Add(button);}At(top,levels,0);
-        At(top,Horizontal(IconButton("search","查找",()=>ToggleFind(false),"Ctrl+F",shortcut:"Ctrl+F"),followButton),0,1);
+        Setup(scopeMenu,"日志工具 ▾",WorkspaceMenu);
+        var actions=Horizontal(level,scopeMenu,IconButton("folder","",()=>_=OpenLog(),"打开离线日志 · Ctrl+O"),IconButton("export","",()=>_=Export(),"导出筛选结果 · Ctrl+Shift+S"));
+        At(top,actions,0);At(top,Horizontal(IconButton("search","查找",()=>ToggleFind(false),"Ctrl+F",shortcut:"Ctrl+F"),followButton),0,1);
         panel.Children.Add(top);panel.Children.Add(filters);return panel;
     }
     void OpenFilterHistory()
@@ -54,7 +52,6 @@ public sealed partial class MainWindow
         At(panel,query,0);At(panel,list,1);At(panel,Horizontal(Button("应用",Apply),IconButton("star","收藏 / 取消收藏",()=>{if(list.SelectedItem is ComboBoxItem{Tag:SavedLogFilter saved}){prefs.FilterHistory.ToggleFavorite(saved);Save();RefreshFilterHistory();Reload();}})),2);
         Reload();window.Content=panel;window.Show(this);query.Focus();
     }
-    void UpdateLevelButtons(){for(int i=0;i<levelButtons.Count;i++){levelButtons[i].Background=i==level.SelectedIndex?colors.Selection:colors.Chip;levelButtons[i].Foreground=i==level.SelectedIndex?colors.Accent:colors.Muted;}}
     void RememberFilter(){var current=CurrentFilter;if(initializing||!current.CanSave||current==lastRememberedFilter)return;lastRememberedFilter=current;if(prefs.FilterHistory.Remember(current)){Save();RefreshFilterHistory();}}
     void ToggleFilterFavorite(){prefs.FilterHistory.ToggleFavorite(CurrentFilter);Save();RefreshFilterHistory();}
     void RestoreFilter(SavedLogFilter filter)

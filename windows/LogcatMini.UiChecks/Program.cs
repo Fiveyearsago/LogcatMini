@@ -16,6 +16,13 @@ AppBuilder.Configure<App>().UseSkia().UseHeadless(new AvaloniaHeadlessPlatformOp
 var window=new MainWindow(["--demo"]);window.Show();Dispatcher.UIThread.RunJobs();
 T Field<T>(string name)=>(T)typeof(MainWindow).GetField(name,BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(window)!;
 var log=Field<LogCanvas>("logs");var scroll=Field<ScrollViewer>("logScroll");var details=Field<DetailCanvas>("detail");
+void Snapshot(Window target,string title)
+{
+    if(Environment.GetEnvironmentVariable("LOGCAT_MINI_UI_EVIDENCE") is not {} path)return;
+    Directory.CreateDirectory(path);
+    using var image=target.CaptureRenderedFrame();image?.Save(Path.Combine(path,title+".png"),Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
+}
+Snapshot(window,"demo");
 Check(log.Rows.Count==75,"UI presents merged rows");
 Check(log.ContentWidth>scroll.Viewport.Width,"wide message extends the whole table");
 var point=log.TranslatePoint(new Point(800,4*log.RowHeight+12),window)!.Value;
@@ -117,5 +124,55 @@ window.KeyPressQwerty(PhysicalKey.C,RawInputModifiers.Control|RawInputModifiers.
 Invoke("Pick",aRecord);window.KeyPressQwerty(PhysicalKey.J,RawInputModifiers.Control);Dispatcher.UIThread.RunJobs();
 window.Width=window.MinWidth;window.Height=window.MinHeight;Dispatcher.UIThread.RunJobs();
 foreach(var name in new[]{"screenshotButton","screenshotCopyButton","recordButton","pause","jsonButton"}) {var button=Field<Button>(name);if(button.IsEffectivelyVisible){var at=button.TranslatePoint(default,window)!.Value;Check(at.X>=0&&at.X+button.Bounds.Width<=window.ClientSize.Width,$"{name} fits minimum window width");}}
+Snapshot(window,"minimum");
+window.Close();Dispatcher.UIThread.RunJobs();
+window=new MainWindow(["--test"]);window.Show();Dispatcher.UIThread.RunJobs();
+Invoke("SwitchDevice","test-1");Invoke("SelectPackage","com.example.a");
+var active=Field<LogBuffer>("buffer");
+LogRecord Work(long id,string tag,string text,Level severity=Level.Debug)=>new(id,"2026-12-16","12:00:00.001","12","34",severity,tag,text,tag+" "+text);
+var from=Work(1001,"Request","trace_id=A7 start");var unrelated=Work(1002,"Other","trace_id=A72 failure",Level.Error);
+var to=Work(1003,"Callback","trace_id=A7 end");
+active.Append([from,unrelated,to]);Invoke("Refilter");var canvas2=Field<LogCanvas>("logs");
+Field<TextBox>("tagQuery").Text="Request";Dispatcher.UIThread.RunJobs();
+canvas2.Reveal(0);Invoke("TraceSelected");Check(canvas2.Rows.SequenceEqual(new[]{from,to}),"trace crosses tags but not similar IDs");
+window.KeyPressQwerty(PhysicalKey.Escape,RawInputModifiers.None);Dispatcher.UIThread.RunJobs();
+Check(canvas2.Rows.SequenceEqual(new[]{from})&&Field<TextBox>("tagQuery").Text=="Request","Esc restores original filter and selection");
+Invoke("SetTag","Callback",false);Check(canvas2.Rows.Single()==to&&Field<TextBox>("tagQuery").Text=="Request","exact Tag temporarily overrides typed Tag");
+Invoke("ResetTag");Invoke("JumpError",1);Check(canvas2.Selected==unrelated.Id&&canvas2.Rows.Count==3,"hidden error opens unfiltered context");
+Invoke("ReturnToFilters");Invoke("TogglePause");active.Append([Work(1004,"Request","new while paused")]);
+Invoke("ContextAround",from);Check(canvas2.Rows.Count==3,"context excludes arrivals after pause");
+Invoke("ReturnToFilters");Invoke("ToggleFollow");Check(canvas2.Rows.Count==2&&!Field<bool>("paused")&&Field<bool>("follow"),"follow resumes a frozen list");
+Field<TextBox>("tagQuery").Text="";Dispatcher.UIThread.RunJobs();Invoke("MarkStart",1003L);
+Check(canvas2.Rows.Count==2&&canvas2.Rows[0]==to,"round marker includes selected row");
+Invoke("SelectPackage","com.example.b");Check(canvas2.Rows.Count==0,"new package has an independent empty buffer");
+Invoke("SelectPackage","com.example.a");Check(canvas2.Rows.Count==2&&Field<LogBuffer>("buffer")==active,"package switch restores cached session and marker");
+canvas2.Reveal(0);Snapshot(window,"workspace");
+Invoke("RuleEditor");var rules=Field<Window>("ruleWindow");Check(rules.IsVisible,"merge editor is reachable");Snapshot(rules,"merge-rules");
+rules.GetVisualDescendants().OfType<Button>().Single(b=>b.Content?.ToString()=="预览").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Dispatcher.UIThread.RunJobs();
+Check(rules.GetVisualDescendants().OfType<TextBox>().Any(t=>t.Text?.Contains("2 段")==true),"merge preview uses the actual rule engine");
+rules.Close();Dispatcher.UIThread.RunJobs();
+void Panel(string method,string title,params object[] arguments)
+{
+    Invoke(method,arguments);
+    var panel=window.OwnedWindows.Single(w=>w.IsVisible);
+    Check(panel.Content!=null&&panel.Bounds.Height>200,title+" opens without external actions");
+    Snapshot(panel,title);panel.Close();Dispatcher.UIThread.RunJobs();
+}
+Panel("OpenSessions","sessions");Panel("OpenGroups","groups");Panel("OpenReplay","replay",from,false);
+Panel("OpenBuild","build","com.example.a");Panel("OpenBastion","bastion","com.example.a");
+Panel("CompareJson","compare","{\"a\":1}","{\"a\":2}");
+Panel("Redact","redact",(object)new[]{from,to});
+var fileWindow=new MainWindow(["--offline"],active,"example.log");fileWindow.Show();Dispatcher.UIThread.RunJobs();
+fileWindow.KeyPressQwerty(PhysicalKey.K,RawInputModifiers.Control);Dispatcher.UIThread.RunJobs();
+Check(active.Entries.Count==4&&fileWindow.Title!.Contains("离线"),"offline viewer cannot clear source using Ctrl+K");
+fileWindow.Close();Dispatcher.UIThread.RunJobs();
+var large=new LogBuffer();large.Append(Enumerable.Range(1,100001).Select(n=>Work(n,"Stress","row="+n+" "+(n==55555?new string('W',800):"short"))));
+var watch=System.Diagnostics.Stopwatch.StartNew();
+var largeWindow=new MainWindow(["--offline"],large,"large.log");largeWindow.Show();Dispatcher.UIThread.RunJobs();
+var largeCanvas=largeWindow.GetVisualDescendants().OfType<LogCanvas>().Single(c=>!c.Header);
+Check(largeCanvas.Rows.Count==100001&&largeCanvas.ContentWidth>5000,"large file keeps all rows and horizontal extent");
+largeCanvas.Reveal(99999);Dispatcher.UIThread.RunJobs();Check(largeCanvas.Selected==100000,"large file can jump directly to a late row");
+Console.WriteLine($"100001-row headless open and jump: {watch.ElapsedMilliseconds} ms");
+largeWindow.Close();Dispatcher.UIThread.RunJobs();
 window.Close();Dispatcher.UIThread.RunJobs();
 Directory.Delete(data,true);Console.WriteLine($"PASS {passed} UI checks");

@@ -9,7 +9,26 @@ Windows 10/11 Intel/AMD x64 预览版，Avalonia 12.1.4 + .NET 10。自包含 ZI
 - LogcatMini.Checks：合成分段样本、边界条件、持久化、100001 条保留、可选真机验证。
 - LogcatMini.UiChecks：实际控件事件检查，包括整表滚轮/表头同步、快捷键、格式化剪贴板、设备隔离、全屏和设置重启。
 
-Windows 为预览版，包含日志查看、过滤、格式化、截图录屏与媒体历史。Mac 的投屏、本地项目运行及请求调试未在 Windows 完整实现。Windows 启动、USB 驱动、Win32 渲染及高 DPI 仍需实机验收。
+## Windows 0.3.0
+
+根据 Mac 0.23.0 同步 Android 和日志工作区。详见 [随包使用说明](使用说明.txt)。
+
+- 日志按设备、Android 用户和包名分会话。支持本轮标记、临时 Tag、前后文、请求追踪、时间差、错误定位与分组、JSON 对比、脱敏、可取消导出和离线查看。
+- 兼容内置编号分段及 OkHttp JSON，可按模板或正则自定义规则，保留原始分段供重新合并。
+- 支持手机别名、设备信息和 GAID、投屏控制、拖入安装、截图保存并复制、媒体附近日志，以及本地 Gradle 项目编译运行。
+- Debug 项目验证沿用 Mac 的挑战值、HMAC 签名、版本和 UID 核对。仅对读取进行周期刷新，写操作不会自动重放。
+- 模拟请求可导入、编辑和发送，支持 s 编辑、响应折叠与历史对比。应用与跳板机可按 IP 查询、开机和连接。
+
+Windows 使用独立 scrcpy 窗口、Windows 凭据管理器和 mstsc。暂不包含 Mac 内嵌投屏、厂商输入法自动切换、Xcode 或 iOS 设备工作流。项目验证通过主窗口选择手机和应用，切换目标后请重新打开验证。模拟请求通过手动保存保留草稿。
+Windows 启动、USB 驱动、Win32 渲染及高 DPI 仍需实机验收。
+
+### 可选服务
+
+公开版不预设管理平台、外部解密服务或业务公钥。需要时在启动应用前配置下列用户环境变量，修改后重新启动。
+
+- `LOGCAT_MINI_BASTION_URL` 填写管理平台的 HTTPS 根地址。Windows 凭据按平台地址隔离。
+- `LOGCAT_MINI_DECRYPT_URL` 填写有权使用的解密接口地址。发送前核对弹窗中的地址，优先使用 HTTPS。
+- 在当前请求窗口点「导入 PEM」选择 RSA 公钥进行加密，或选择对应私钥在本机解密。关闭窗口后释放密钥。
 
 ## 开发
 
@@ -26,15 +45,15 @@ Windows 为预览版，包含日志查看、过滤、格式化、截图录屏与
 
 ## 打包
 
-从仓库根目录运行 scripts/package-windows.sh，或在 Windows PowerShell 运行 ../scripts/package-windows.ps1。
+从仓库根目录运行 `bash scripts/package-share.sh --windows`（转到 `scripts/package-windows.sh`），或在 Windows PowerShell 运行 `scripts/package-windows.ps1`。macOS 可设置 `LOGCAT_MINI_SCRCPY_ZIP` 指向已下载的官方压缩包，仍会校验 SHA-256。
 脚本先校验并准备录屏组件、执行检查，再自包含发布 win-x64，附说明、许可证并生成 ZIP + SHA256。
 不包括设备日志、测试样本、本机设置和本机 ADB。不发布到外部服务。
 升级 runtime 或依赖后需同步核对 licenses 目录对应版本。
 
-所有主机参数通过 ProcessStartInfo.ArgumentList 传递，远端命令 UID 只接受 ASCII 数字。
+ADB 通过 ProcessStartInfo.ArgumentList 传递参数，远端命令 UID 只接受 ASCII 数字。只读真机验证可设置 LOGCAT_MINI_TEST_SERIAL、LOGCAT_MINI_TEST_PACKAGE 后执行 dotnet run --project LogcatMini.Checks -- --project-read。
 收藏元数据复用项目 Android helper，临时上传并清理，不拉取 APK。
 停止仅终止本客户端创建的 adb 进程，不停止 adb server。
-日志保存在内存中，不保存历史。元数据缓存、设置和媒体历史索引保存在用户 LocalApplicationData 下；截图和录屏保存在用户选择的文件夹。录屏绑定启动时的设备，保存失败保留临时文件供重试。Windows 内嵌视频预览使用系统 Media Foundation。
+实时日志保存在内存中，不保存历史。发送的请求和响应另存本机，最多保留 200 条，保存的请求可按需删除。元数据缓存、设置和媒体历史索引保存在用户 LocalApplicationData 下；截图和录屏保存在用户选择的文件夹。录屏绑定启动时的设备，保存失败保留临时文件供重试。Windows 内嵌视频预览使用系统 Media Foundation。
 
 ## Windows 实机验收
 
@@ -45,6 +64,8 @@ Windows 为预览版，包含日志查看、过滤、格式化、截图录屏与
 5. 两种全屏、查找二次隐藏、JSON 搜索自动展开、复制和导出。
 6. 多设备会话与包名恢复、同 UID 应用、大流量长期采集及内存占用。
 7. 截图目录重用、录屏切设备/停止/退出保存、保存失败重试、媒体历史搜索及内嵌播放。
+8. 独立投屏、手动剪贴板、GAID、拖入 APK、本地项目路径带空格、Gradle 变体、项目验证和断线重连。
+9. 使用测试账号按需验证模拟请求、平台登录与远程桌面。自检、重试和云主机开机会产生实际影响。
 
 ## 资料
 

@@ -1,6 +1,9 @@
 ﻿$ErrorActionPreference = "Stop"
 $ProjectDir = Split-Path $PSScriptRoot -Parent
-$PackageName = "LogcatMini-0.2.0-Windows-x64"
+[xml]$Project = Get-Content -Raw (Join-Path $ProjectDir "windows\LogcatMini.Desktop\LogcatMini.Desktop.csproj")
+$Version = $Project.Project.PropertyGroup.Version
+if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid Windows version" }
+$PackageName = "LogcatMini-$Version-Windows-x64"
 $StagingDir = Join-Path ([System.IO.Path]::GetTempPath()) ("LogcatMini-" + [guid]::NewGuid())
 $PackageDir = Join-Path $StagingDir $PackageName
 $Output = Join-Path $ProjectDir ("dist\" + $PackageName + ".zip")

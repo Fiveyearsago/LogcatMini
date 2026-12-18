@@ -10,6 +10,13 @@ public sealed class Preferences
     public bool ShowSystemApps {get;set;}
     public string? RecorderPath {get;set;}
     public Dictionary<string,string> DevicePackages {get;set;}=[];
+    public Dictionary<string,string> Aliases {get;set;}=[];
+    public HashSet<string> ManualClipboard {get;set;}=[];
+    public HashSet<string> PhysicalKeyboard {get;set;}=[];
+    public List<MergeRule> MergeRules {get;set;}=[];
+    public Dictionary<string,AdvertisingId> AdvertisingIds {get;set;}=[];
+    public Dictionary<string,LocalProject> Projects {get;set;}=[];
+    public List<BastionApp> Bastions {get;set;}=[];
     public string Serial {get;set;}="";
     public string Package {get;set;}="";
     public HashSet<string> Favorites {get;set;}=[];
@@ -25,7 +32,8 @@ public sealed class Preferences
         p.SidebarWidth=double.IsFinite(p.SidebarWidth)?Math.Clamp(p.SidebarWidth,240,680):300;
         p.DetailHeight=double.IsFinite(p.DetailHeight)?Math.Clamp(p.DetailHeight,140,1000):240;
         p.Favorites=p.Favorites?.Where(AndroidPackage.ValidPackage).ToHashSet()??[];
-        p.DevicePackages??=[];p.FilterHistory??=new();p.FilterHistory.Normalize();
+        p.DevicePackages??=[];p.Aliases??=[];p.Bastions??=[];p.Projects??=[];p.AdvertisingIds??=[];p.ManualClipboard??=[];p.PhysicalKeyboard??=[];
+        p.MergeRules=(p.MergeRules??[]).Where(r=>{if(r==null||r.Tag==null)return false;try{r.Compile();return true;}catch(ArgumentException){return false;}}).ToList();p.FilterHistory??=new();p.FilterHistory.Normalize();
         p.Columns=p.Columns?.Where(c=>new[]{"level","time","tag","pid","message"}.Contains(c)).ToHashSet()??[];
         if(p.Columns.Count==0)p.Columns.Add("message");p.Serial??="";p.Package??="";p.Theme??="nightfall";
         return p;

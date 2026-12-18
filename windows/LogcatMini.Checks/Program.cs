@@ -69,5 +69,20 @@ if(args.Contains("--device")){
     string tag="LogcatMiniWinQA",mark=Guid.NewGuid().ToString("N");List<string> received=[];using var cts=new CancellationTokenSource(TimeSpan.FromSeconds(12));var capture=adb.Capture(dev.Serial,null,line=>{lock(received)received.Add(line);},cts.Token);
     await Task.Delay(700);await adb.Device(dev.Serial,["shell","log","-p","i","-t",tag,mark]);for(int i=0;i<30;i++){await Task.Delay(100);lock(received)if(received.Any(l=>l.Contains(mark)))break;}cts.Cancel();await capture;Check(received.Any(l=>l.Contains(mark)&&LogParser.Parse(l,1)?.Tag==tag),"Authorized device real live log received and owned capture stopped");
 }
+if(args.Contains("--project-read"))
+{
+    var client=new AdbClient(AdbClient.Locate()??throw new Exception("ADB unavailable"));
+    var serial=Environment.GetEnvironmentVariable("LOGCAT_MINI_TEST_SERIAL")??throw new Exception("Set LOGCAT_MINI_TEST_SERIAL");
+    var package=Environment.GetEnvironmentVariable("LOGCAT_MINI_TEST_PACKAGE")??throw new Exception("Set LOGCAT_MINI_TEST_PACKAGE");
+    var app=AndroidPackage.Parse(await client.Device(serial,["shell","pm","list","packages","-U","--user","current"])).Single(p=>p.Id==package);
+    var before=await client.Run(["forward","--list"]);
+    try
+    {
+        var state=await new ProjectBridge(client,serial,app).Read(default);
+        Check(state.PackageID==package&&state.Uid.ToString()==app.Uid,"physical Debug bridge returned verified app identity and state (read only)");
+    }
+    finally{Check(before==await client.Run(["forward","--list"]),"physical Debug bridge removed its temporary forwarding rule");}
+}
 await ParityChecks.Run(Check,args);
+await WorkspaceChecks.Run(Check);
 Console.WriteLine($"PASS {passed} checks");

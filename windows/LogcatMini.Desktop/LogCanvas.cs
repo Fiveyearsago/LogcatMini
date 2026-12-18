@@ -28,12 +28,37 @@ public sealed class LogCanvas : Control
     public void SetRows(IReadOnlyList<LogRecord> rows){Rows=rows;Height=Header?30:Math.Max(1,rows.Count*RowHeight);messages.Clear();UpdateWidth(true);InvalidateVisual();}
     public void Clear(){widths.Clear();messages.Clear();Selection.Clear();Selected=null;HorizontalOffset=0;if(Viewer is {} v)v.Offset=default;UpdateWidth();}
     public void RefreshStyle(){messages.Clear();widths.Clear();Height=Header?30:Math.Max(1,Rows.Count*RowHeight);UpdateWidth(true);InvalidateVisual();}
+    // Avoid shaping megabytes of single-line text. Details, search and export retain the original.
+    static string Preview(LogRecord row){var text=row.DisplayMessage;return text.Length>8192?text[..8192]+"…":text;}
     public void UpdateWidth(bool measureRows=false)
     {
         if(Header)return;
         if(measureRows){
         double longest=0;
-        if(Columns.Contains("message"))foreach(var row in Rows){if(!widths.TryGetValue(row.Id,out var cached)||cached.Text!=row.Message){cached=(row.Message,Paint.Text(row.DisplayMessage.Replace('\n',' '),TextSize,Palette.Text).WidthIncludingTrailingWhitespace);widths[row.Id]=cached;}longest=Math.Max(longest,cached.Width);}
+        if(Columns.Contains("message")&&Rows.Count>5000)
+        {
+            // Shaping every row in a million-line file stalls the UI. The log face is monospaced.
+            // Measure the widest candidates, accounting for full-width glyphs and tab stops.
+            int maxCells=0;LogRecord? widest=null;
+            foreach(var row in Rows)
+            {
+                int cells=0;
+                foreach(char c in row.Message.AsSpan(0,Math.Min(8192,row.Message.Length)))
+                    cells+=c=='\t'?4:c>=0x2e80?2:1;
+                if(cells>maxCells){maxCells=cells;widest=row;}
+            }
+            if(widest!=null)longest=Math.Max(Paint.Text(Preview(widest),TextSize,Palette.Text).WidthIncludingTrailingWhitespace,
+                maxCells*Paint.Text("M",TextSize,Palette.Text).WidthIncludingTrailingWhitespace);
+        }
+        else if(Columns.Contains("message"))foreach(var row in Rows)
+        {
+            if(!widths.TryGetValue(row.Id,out var cached)||cached.Text!=row.Message)
+            {
+                cached=(row.Message,Paint.Text(Preview(row).Replace('\n',' '),TextSize,Palette.Text).WidthIncludingTrailingWhitespace);
+                widths[row.Id]=cached;
+            }
+            longest=Math.Max(longest,cached.Width);
+        }
         // Width cache stores numbers only, not thousands of shaped text objects.
         if(widths.Count>Rows.Count+1000){var ids=Rows.Select(r=>r.Id).ToHashSet();foreach(var id in widths.Keys.Where(id=>!ids.Contains(id)).ToArray())widths.Remove(id);}
         maximumMessageWidth=longest;}
@@ -61,7 +86,7 @@ public sealed class LogCanvas : Control
             if(chosen){context.FillRectangle(Palette.Accent,new Rect(0,y,3,RowHeight));context.DrawLine(new Pen(Palette.Accent,0.5),new Point(0,y+RowHeight-.5),new Point(Bounds.Width,y+RowHeight-.5));}
             foreach(var c in columns)
             {
-                if(c.Width<3)continue;bool msg=c.Id=="message";string value=c.Id switch{"level"=>row.Letter,"time"=>row.Time,"tag"=>row.Tag,"pid"=>row.Pid,_=>row.DisplayMessage.Replace('\n',' ')};
+                if(c.Width<3)continue;bool msg=c.Id=="message";string value=c.Id switch{"level"=>row.Letter,"time"=>row.Time,"tag"=>row.Tag,"pid"=>row.Pid,_=>Preview(row).Replace('\n',' ')};
                 FormattedText f;if(msg){if(!messages.TryGetValue(row.Id,out f!)){f=Paint.Styled(value,TextSize,Palette,Palette.Severity(row.Level));messages[row.Id]=f;}}else f=Paint.Text(value,TextSize,Palette.Severity(row.Level));
                 double dx=0;
                 using(context.PushClip(new Rect(c.X+6,y,Math.Max(0,c.Width-(msg?22:12)),RowHeight)))Paint.Draw(context,f,new Point(c.X+8-dx,y+4),value,Query);
@@ -74,6 +99,7 @@ public sealed class LogCanvas : Control
     {
         base.OnPointerPressed(e);if(Header)return;var point=e.GetPosition(this);int i=(int)(point.Y/RowHeight);if(i<0||i>=Rows.Count)return;// Focus must not scroll the huge canvas into view.
         Focus();var row=Rows[i];
+        if(e.GetCurrentPoint(this).Properties.IsRightButtonPressed&&Selection.Contains(row.Id)){Selected=row.Id;Picked?.Invoke(row);InvalidateVisual();return;}
         if(e.KeyModifiers.HasFlag(KeyModifiers.Shift)&&Selected is {} anchor){int a=Rows.ToList().FindIndex(r=>r.Id==anchor);if(a>=0)for(int n=Math.Min(a,i);n<=Math.Max(a,i);n++)Selection.Add(Rows[n].Id);}
         else if(e.KeyModifiers.HasFlag(KeyModifiers.Control)||e.KeyModifiers.HasFlag(KeyModifiers.Meta)){if(!Selection.Add(row.Id))Selection.Remove(row.Id);}
         else{Selection.Clear();Selection.Add(row.Id);}Selected=row.Id;Picked?.Invoke(row);InvalidateVisual();e.Handled=true;
@@ -93,7 +119,7 @@ public sealed class LogCanvas : Control
     public void Reveal(int index)
     {
         if(index<0||index>=Rows.Count)return;var r=Rows[index];Selected=r.Id;Selection.Clear();Selection.Add(r.Id);
-        if(Viewer is {} v){double x=v.Offset.X;int hit=string.IsNullOrEmpty(Query)?-1:r.DisplayMessage.IndexOf(Query,StringComparison.OrdinalIgnoreCase);if(hit>=0&&Columns.Contains("message")){var col=Layout().First(c=>c.Id=="message");double left=col.X+8+Paint.Text(r.DisplayMessage[..hit],TextSize,Palette.Text).Width;double right=left+Paint.Text(Query,TextSize,Palette.Text).Width;if(left<x||right>x+v.Viewport.Width)x=Math.Max(0,left-40);}v.Offset=new Vector(x,Math.Max(0,index*RowHeight-v.Viewport.Height/3));}
+        if(Viewer is {} v){double x=v.Offset.X;int hit=string.IsNullOrEmpty(Query)?-1:Preview(r).IndexOf(Query,StringComparison.OrdinalIgnoreCase);if(hit>=0&&Columns.Contains("message")){var col=Layout().First(c=>c.Id=="message");double left=col.X+8+Paint.Text(r.DisplayMessage[..hit],TextSize,Palette.Text).Width;double right=left+Paint.Text(Query,TextSize,Palette.Text).Width;if(left<x||right>x+v.Viewport.Width)x=Math.Max(0,left-40);}v.Offset=new Vector(x,Math.Max(0,index*RowHeight-v.Viewport.Height/3));}
         Picked?.Invoke(r);InvalidateVisual();
     }
     protected override void OnKeyDown(KeyEventArgs e)
