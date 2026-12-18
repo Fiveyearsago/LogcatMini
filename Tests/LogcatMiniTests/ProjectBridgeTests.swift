@@ -19,6 +19,47 @@ final class ProjectBridgeTests: XCTestCase {
          ]]
     }
 
+    @MainActor func testFullBeylaIDIsRequestedOnlyOnPanelReadsAndCopiesExactly() async throws {
+        let id = "a.0123456789abcdef0123456789abcdef"
+        var full = fixture
+        full["account"] = "••••cdef"
+        full["beylaID"] = id
+        let response = try JSONSerialization.data(withJSONObject: full)
+        var operations = [String]()
+        let bridge = ProjectBridge(target: target, adb: { args in
+            if args.contains("get-current-user") { return "10" }
+            if args.contains("run-as") { return "lcm_\(UUID()) \(UUID())\(UUID())" }
+            return "48123"
+        }, exchange: { _, _, data in
+            let request = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let action = try XCTUnwrap(request["action"] as? String)
+            operations.append(action)
+            XCTAssertNil(request["beylaID"])
+            if action == "read" {
+                XCTAssertEqual(request["includeBeylaID"] as? Bool, true)
+                return response
+            }
+            XCTAssertNil(request["includeBeylaID"])
+            return Data(#"{"accepted":true}"#.utf8)
+        })
+        let snapshot = try await bridge.read()
+        XCTAssertEqual(snapshot.account, "••••cdef")
+        XCTAssertEqual(BeylaIDField.fullID(snapshot), id)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        XCTAssertTrue(BeylaIDField.copy(snapshot, to: board))
+        XCTAssertEqual(board.string(forType: .string), id)
+        try await bridge.perform("ads", value: "on", snapshot: snapshot)
+        XCTAssertEqual(operations, ["read", "ads"])
+        for invalid in [nil, "", "未就绪", "••••cdef", " "] as [String?] {
+            full["beylaID"] = invalid
+            let older = try ProjectSnapshot.parse(JSONSerialization.data(withJSONObject: full), for: target)
+            XCTAssertNil(BeylaIDField.fullID(older))
+            XCTAssertFalse(BeylaIDField.copy(older, to: board))
+            XCTAssertEqual(board.string(forType: .string), id)
+        }
+    }
+
     func testRejectsUnsafeTargetsAndDiscovery() throws {
         for id in ["", "a;echo", "foo.bar;", "foo.bar\n", "a..b", "foo.$x"] {
             XCTAssertNil(ProjectTarget(adb: "adb", serial: "s", package: AndroidPackage(id: id, uid: "10201")))
@@ -318,6 +359,8 @@ final class ProjectBridgeTests: XCTestCase {
     @MainActor func testProjectPanelLayout() async throws {
         var fixture = self.fixture
         fixture["appName"] = "WiFiPop"
+        fixture["account"] = "••••cdef"
+        fixture["beylaID"] = "a.0123456789abcdef0123456789abcdef"
         fixture["test"] = false
         fixture["host"] = "https://production.invalid"
         fixture["stableReads"] = true

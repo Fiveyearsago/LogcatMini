@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import LogcatCore
 
@@ -128,6 +129,60 @@ private struct CheckAppPicker: View {
     }
 }
 
+struct BeylaIDField: View {
+    let snapshot: ProjectSnapshot
+    let palette: ThemePalette
+    @State private var copied: Bool?
+
+    // Older Debug builds supply only a masked account label. Never copy that as an ID.
+    static func fullID(_ snapshot: ProjectSnapshot) -> String? {
+        guard let value = snapshot.beylaID, !value.isEmpty, !value.contains("•"), value != "未就绪",
+              !value.contains(where: { $0.isWhitespace || $0.isNewline }) else { return nil }
+        return value
+    }
+
+    @MainActor static func copy(_ snapshot: ProjectSnapshot, to board: NSPasteboard) -> Bool {
+        guard let value = fullID(snapshot) else { return false }
+        board.clearContents()
+        return board.setString(value, forType: .string)
+    }
+
+    var body: some View {
+        let value = Self.fullID(snapshot)
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text("Beyla ID").foregroundColor(palette.muted)
+                Spacer()
+                if value != nil {
+                    Button {
+                        copied = Self.copy(snapshot, to: .general)
+                    } label: {
+                        Label(copied == true ? "已复制" : copied == false ? "复制失败" : "复制",
+                              systemImage: copied == true ? "checkmark" : "doc.on.doc")
+                    }.buttonStyle(.borderless).font(.callout).help("复制完整 Beyla ID")
+                        .accessibilityLabel("复制完整 Beyla ID")
+                } else {
+                    Text(snapshot.account).foregroundColor(palette.muted)
+                }
+            }
+            if let value {
+                Text(verbatim: value).font(.system(size: 12, design: .monospaced))
+                    .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else if snapshot.account.hasPrefix("••••") {
+                Text("更新手机 Debug 包后可查看并复制完整 ID。")
+                    .font(.caption).foregroundColor(palette.muted).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .onChange(of: value) { _ in copied = nil }
+        .task(id: copied) {
+            guard copied != nil else { return }
+            try? await Task.sleep(nanoseconds: 1_600_000_000)
+            if !Task.isCancelled { copied = nil }
+        }
+    }
+}
+
 private struct CheckPrompt: Identifiable {
     let id = UUID()
     let action, value, revision, title, message: String
@@ -244,7 +299,7 @@ struct CheckWorkspace: View {
                 Text("Debug · " + s.versionName).font(.callout).foregroundColor(palette.muted)
             }
             info("产品 / 渠道", s.product + (s.channel.isEmpty ? "" : " / " + s.channel))
-            info("Beyla ID", s.account)
+            BeylaIDField(snapshot: s, palette: palette)
             Divider()
             HStack {
                 Label(s.test ? "测试服" : "正式服", systemImage: s.test ? "testtube.2" : "globe")

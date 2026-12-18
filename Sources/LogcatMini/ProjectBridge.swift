@@ -59,6 +59,7 @@ struct ProjectSnapshot: Decodable {
     let version, uid: Int
     let packageID, product, versionName, channel, account, host, revision: String
     let appName, screen, targetHost: String?
+    let beylaID: String?
     let stableReads: Bool?
     let shortcuts: [String]?
     let occupied: Bool?
@@ -154,6 +155,7 @@ struct ProjectBridge {
         let packageID: String
         let uid: Int
         let action, value, revision: String
+        let includeBeylaID: Bool?
     }
 
     struct Endpoint {
@@ -240,6 +242,27 @@ struct ProjectBridge {
         return try ProjectSnapshot.parse(data, for: target)
     }
 
+    func localDurations(product: String) async throws -> QALocalDurations {
+        do {
+            let data = try await send(action: "qaRead", value: "durations", revision: "")
+            return try QALocalDurations.parse(data, target: target, product: product)
+        } catch where error.localizedDescription.contains("QA 状态已改变") {
+            throw ADBError.failed("当前手机包未接入本地时长，请安装新版 Debug 包并读取任务清单。")
+        }
+    }
+
+    func editDurations(_ edit: QALocalDurations.Edit, snapshot: QALocalDurations) async throws -> QALocalDurations {
+        guard snapshot.uid == target.uid, snapshot.packageID == target.packageID else {
+            throw ADBError.failed("手机应用已改变，请重新读取时长。")
+        }
+        let data = try await send(action: "qaDuration", value: edit.value(in: snapshot), revision: snapshot.revision)
+        let result = try QALocalDurations.parse(data, target: target, product: snapshot.product)
+        guard result.day == snapshot.day, result.test == snapshot.test, result.revision != snapshot.revision else {
+            throw ADBError.failed("任务状态已改变，请刷新时长。")
+        }
+        return result
+    }
+
     func perform(_ action: String, value: String, snapshot: ProjectSnapshot) async throws {
         guard snapshot.uid == target.uid, snapshot.packageID == target.packageID,
               snapshot.allows(action, value: value) else { throw ADBError.failed("当前应用或环境不支持此操作。") }
@@ -260,7 +283,8 @@ struct ProjectBridge {
             throw ProjectConnectionIssue.inactive
         }
         let payload = try JSONEncoder().encode(Request(packageID: target.packageID, uid: target.uid,
-                                                       action: action, value: value, revision: revision))
+                                                       action: action, value: value, revision: revision,
+                                                       includeBeylaID: action == "read" ? true : nil))
         try Task.checkCancellation()
         let result = try await adb(["forward", "tcp:0", "localabstract:" + endpoint.socket])
         guard let port = UInt16(result), port > 0 else { throw ADBError.failed("无法分配项目验证端口。") }
