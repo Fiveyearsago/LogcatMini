@@ -72,7 +72,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
 }
 
 enum MainTab {
-    case android, ios, bastion
+    case android, ios, bastion, analysis
 }
 
 @main struct LogcatMiniApp: App {
@@ -97,7 +97,7 @@ enum MainTab {
         switch selectedTab {
         case .android: return model
         case .ios: return ios.logs
-        case .bastion: return nil
+        case .bastion, .analysis: return nil
         }
     }
     private func toggleCapture() { if showingIOS { ios.toggleCapture() } else { model.toggleCapture() } }
@@ -115,6 +115,13 @@ enum MainTab {
                     }
                     RetainedWorkspace(active: selectedTab == .ios) {
                         IOSLogView(ios: ios, logs: ios.logs, appearance: appearance, replay: replay, sDecrypt: sDecrypt)
+                    }
+                    RetainedWorkspace(active: selectedTab == .analysis) {
+                        AnalysisWorkspaceView(appearance: appearance, linkedRoot: model.builds.project(for: model.selectedPackage)?.root,
+                                              package: model.selectedPackage) { event in
+                            selectedTab = .android
+                            model.showProjectLogs(taskCode: event)
+                        }
                     }
                     RetainedWorkspace(active: selectedTab == .bastion) {
                         BastionView(manager: bastion, appearance: appearance, sheet: $bastionSheet)
@@ -188,6 +195,7 @@ enum MainTab {
                 Button("打开本地日志…") { openWindow(id: "log-file"); archive.choose() }.keyboardShortcut("o")
                 OpenAppWindowButton(title: "应用与跳板机", id: "main") { selectedTab = .bastion }
                 OpenAppWindowButton(title: "模拟接口请求与历史…", id: "request-replay")
+                OpenAppWindowButton(title: "项目数据分析", id: "main") { selectedTab = .analysis }
                 OpenAppWindowButton(title: "Android 项目验证…", id: "project-check") { selectedTab = .android }
                 OpenAppWindowButton(title: "s 串解密…", id: "s-decryption")
                 if logModel?.isFile == false {
@@ -308,7 +316,7 @@ struct WorkspaceTabBar: View {
         HStack(spacing: 12) {
             Image(systemName: "terminal").font(.system(size: 17, weight: .medium)).foregroundColor(palette.accent)
             Text("Logcat Mini").font(.system(size: 15, weight: .semibold))
-            if selectedTab != .bastion {
+            if selectedTab != .bastion && selectedTab != .analysis {
                 Text("/").foregroundColor(palette.muted)
                 Text(title).lineLimit(1).truncationMode(.middle).help(title)
             }
@@ -317,6 +325,7 @@ struct WorkspaceTabBar: View {
                 Text("Android").tag(MainTab.android)
                 Text("iOS · 真机 / 模拟器").tag(MainTab.ios)
                 Text("应用与跳板机").tag(MainTab.bastion)
+                Text("数据分析").tag(MainTab.analysis)
             }
             .pickerStyle(.segmented).labelsHidden().fixedSize()
             Menu {

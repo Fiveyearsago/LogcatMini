@@ -2,6 +2,10 @@
 
 The root MIT license applies to original Logcat Mini code, not to third-party components.
 
+## Markdown reports
+
+The macOS report viewer bundles [Marked 15.0.12](https://github.com/markedjs/marked/tree/v15.0.12) from the npm package `marked@15.0.12` (MIT). See the [bundled license and attribution](Sources/LogcatMini/Resources/Analysis/marked-LICENSE.md). The SHA-256 of `marked.min.js` is `3e7e7d7feb3e5d58cb6c804f68ab5c24cc7e5eb6270fd6e5cbb9124739217d0c`.
+
 ## iOS simulator control
 
 `IOSSimulatorBridge` adapts simulator XPC lookup, input protocol and framebuffer interfaces from Meta idb (MIT). See [the idb license](docs/licenses/idb.txt), also included in the compiled app. Apple Xcode frameworks are dynamically loaded from the user's installed Xcode and are not redistributed.
